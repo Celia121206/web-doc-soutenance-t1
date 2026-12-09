@@ -1,0 +1,56 @@
+@import url('https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Bangers&family=Comic+Neue:ital,wght@0,400;0,700;1,700&display=swap');
+
+:root {
+  font-family: 'Comic Neue', 'Chalkboard SE', 'Comic Sans MS', sans-serif;
+  color: #1f1b1d;
+  background: #c9a88e;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+
+  --display: 'Bangers', 'Impact', 'Arial Black', sans-serif;
+  --comic: 'Comic Neue', 'Chalkboard SE', 'Comic Sans MS', sans-serif;
+  --readable: 'Atkinson Hyperlegible', Verdana, Arial, sans-serif;
+  --ink: #1f1b1d;
+  --paper: #fbf6ea;
+  --paper-deep: #f1e6cc;
+  --caption: #f6d36b;
+  --red: #d9543a;
+  --red-dark: #b8432c;
+  --teal: #4e7884;
+  --blue: #cfe3ea;
+  --pink: #f6c9bb;
+  --green: #dfe8c8;
+  --yellow-soft: #fde7a6;
+  --halftone: radial-gradient(circle, rgba(31, 27, 29, .13) 1.2px, transparent 1.7px);
+  --burst: polygon(50% 0%, 61% 14%, 79% 6%, 79% 25%, 98% 28%, 87% 44%, 100% 58%, 82% 65%, 86% 85%, 66% 80%, 56% 100%, 44% 82%, 25% 94%, 23% 74%, 2% 70%, 13% 53%, 0% 36%, 19% 28%, 16% 8%, 36% 15%);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  min-width: 320px;
+  height: 100%;
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+}
+
+button {
+  font: inherit;
+}
+
+button:focus-visible,
+a:focus-visible {
+  outline: 3px dashed var(--red);
+  outline-offset: 4px;
+}
