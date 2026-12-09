@@ -254,7 +254,7 @@ const img = (house, file, caption, credit) => {
   const pages = bookPages[file] || []
   // Un ouvrage devient un livre à feuilleter seulement s'il a de vraies pages intérieures.
   const book = details.book && pages.length ? { ...details.book, pages } : undefined
-  return { type: 'image', src: `/maisons/maison-${house}/${file}.jpg`, alt: caption, caption, credit, link: imageLinks[file], ...details, book }
+  return { type: 'image', src: `${import.meta.env.BASE_URL}maisons/maison-${house}/${file}.jpg`, alt: caption, caption, credit, link: imageLinks[file], ...details, book }
 }
 
 const houseContents = {
