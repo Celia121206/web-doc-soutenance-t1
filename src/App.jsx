@@ -3735,7 +3735,7 @@ const tutorials = {
     { target: '.house-actions .is-exit, .story-mini-exit', title: 'Sortir', text: 'Ce bouton reste toujours visible pour retourner dans la ruelle (ou touche Échap).' },
   ],
   oeuvre: [
-    { target: '.work-card-text', title: 'La fiche de l’œuvre', text: 'Ce que c’est, ce que j’y remarque, ce que ça m’apporte et ses limites. Fais défiler le texte.' },
+    { target: '.work-card-text', title: 'La fiche de l’œuvre', text: 'Un petit texte sur l’œuvre. Clique sur « En savoir plus » pour lire la suite.' },
     { target: '.book-stage', title: 'Feuilleter', text: 'Clique sur le livre pour l’ouvrir, puis sur les pages pour les tourner.' },
     { target: '.image-focus-nav.is-next', title: 'Œuvre suivante', text: 'Ces flèches (ou ← → au clavier) passent d’une œuvre à l’autre.' },
     { target: '.image-focus-actions', title: 'Fermer ou sortir', text: 'Ferme la fiche pour revenir au texte, ou sors directement de la maison.' },
@@ -3892,6 +3892,8 @@ function App() {
   const [fastWalk, setFastWalk] = useState(false)
   const [storyExpanded, setStoryExpanded] = useState(false)
   const [focusImage, setFocusImage] = useState(null)
+  // Œuvre dont le texte « En savoir plus » est déplié (se referme quand on change d'œuvre).
+  const [moreSrc, setMoreSrc] = useState(null)
   const [storyCollapsed, setStoryCollapsed] = useState(false)
   const [nearWork, setNearWork] = useState(null)
   const nearWorkRef = useRef(null)
@@ -3905,6 +3907,25 @@ function App() {
   const worldTimeRef = useRef(0)
   const [isWalking, setIsWalking] = useState(false)
   const [controlsVisible, setControlsVisible] = useState(() => Boolean(window.matchMedia?.('(pointer: coarse)').matches))
+  // Les blocs des commandes se rangent un par un avant de disparaître (comme des cases de BD qu'on retire).
+  const [controlsClosing, setControlsClosing] = useState(false)
+  const closingTimerRef = useRef(null)
+  const toggleControls = () => {
+    window.clearTimeout(closingTimerRef.current)
+    if (!controlsVisible || controlsClosing) {
+      setControlsClosing(false)
+      setControlsVisible(true)
+      return
+    }
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    if (reduced) { setControlsVisible(false); return }
+    setControlsClosing(true)
+    closingTimerRef.current = window.setTimeout(() => {
+      setControlsVisible(false)
+      setControlsClosing(false)
+    }, 520)
+  }
+  useEffect(() => () => window.clearTimeout(closingTimerRef.current), [])
   const [infoOpen, setInfoOpen] = useState(false)
   const infoOpenRef = useRef(false)
   infoOpenRef.current = infoOpen
@@ -4468,6 +4489,7 @@ function App() {
   // Fermer une fiche ramène dans la pièce (pas de nouveau pop-up par-dessus).
   const closeFocus = () => {
     autoOpenRef.current = null
+    setMoreSrc(null)
     setFocusImage(null)
     setStoryCollapsed(true)
   }
@@ -4674,15 +4696,15 @@ function App() {
       {guide && <p className="guide" role="status"><span className="guide-icon" aria-hidden="true">?</span><span>{guide}</span></p>}
 
       {currentHouse && storyCollapsed && (
-        <div className="story-mini" role="group" aria-label="Exploration de la pièce">
-          <p className="section-label">{currentHouse.title} · {currentHouse.room.room}</p>
-          {content?.chapter && <span className="story-chapter">{content.chapter}</span>}
-          <h2 className="story-mini-title">{content?.title}</h2>
-          <div className="story-mini-actions">
-            <button className="story-mini-read" onClick={() => { autoOpenRef.current = null; setStoryCollapsed(false) }}>📖 LIRE LE TEXTE</button>
-            <button className="story-mini-exit" onClick={exitHouse}>RETOUR DANS LA RUELLE <kbd>ÉCHAP</kbd></button>
-          </div>
-        </div>
+        // Pendant l'exploration, pas d'encadré qui cache la pièce : seulement les deux boutons utiles.
+        <nav className="house-actions is-exploring" aria-label={`Exploration de la pièce : ${content?.title || currentHouse.title}`}>
+          <button className="house-action is-primary story-mini-read" onClick={() => { autoOpenRef.current = null; setStoryCollapsed(false) }}>
+            <span aria-hidden="true">📖</span> LIRE LE TEXTE
+          </button>
+          <button className="house-action is-exit story-mini-exit" onClick={exitHouse}>
+            <span aria-hidden="true">⟵</span> SORTIR DE LA MAISON <kbd>ÉCHAP</kbd>
+          </button>
+        </nav>
       )}
 
       {currentHouse && storyCollapsed && nearWork !== null && imageBlocks[nearWork] && focusImage === null && (
@@ -4747,28 +4769,6 @@ function App() {
             )}
             <button className="story-exit" onClick={exitHouse}>RETOUR DANS LA RUELLE ! <kbd>ÉCHAP</kbd></button>
           </div>
-          {isDuo && (
-            <div className="story-part part-images" aria-label="Images">
-              <p className="section-label">Les images · {imageBlocks.length}</p>
-              <p className="story-figures-hint">Clique sur une œuvre pour en savoir plus.</p>
-              <div className="story-figures">
-                {imageBlocks.map((image, index) => (
-                  <figure key={`${currentHouse.id}-image-${index}`}>
-                    <button className="figure-zoom" onClick={() => setFocusImage(index)} aria-label={`En savoir plus : ${image.title || image.caption || index + 1}`}>
-                      <img src={image.src} alt={image.alt || ''} loading="lazy" />
-                      <span className="figure-zoom-badge" aria-hidden="true">{image.video ? '▶' : '＋'}</span>
-                    </button>
-                    {(image.caption || image.credit) && (
-                      <figcaption>
-                        {image.caption}{image.credit && <small>{image.credit}</small>}
-                        {image.link && <a className="figure-link" href={image.link} target="_blank" rel="noopener noreferrer">VOIR LE SITE ↗</a>}
-                      </figcaption>
-                    )}
-                  </figure>
-                ))}
-              </div>
-            </div>
-          )}
         </section>
       )}
 
@@ -4825,16 +4825,21 @@ function App() {
               <span className="image-focus-count">ŒUVRE N° {focusImage + 1} / {imageBlocks.length}</span>
               <h2 id="work-title">{focusedImage.title || focusedImage.caption}</h2>
               {focusedImage.meta && <p className="work-card-meta">{focusedImage.meta}</p>}
-              {[
-                ['C’est quoi ?', focusedImage.about],
-                ['Ce que je remarque', focusedImage.notice],
-                ['Ce que ça m’apporte', focusedImage.brings],
-                ['Les limites', focusedImage.limits],
-              ].filter(([, text]) => text).map(([heading, text]) => (
-                <section key={heading} className="work-card-part">
-                  <h3>{heading}</h3>
-                  <p>{text}</p>
-                </section>
+              {focusedImage.about && <p className="work-card-about">{focusedImage.about}</p>}
+              {focusedImage.points?.length > 0 && (
+                <dl className="work-card-points">
+                  {focusedImage.points.map((point) => (
+                    <div key={point.term}><dt>{point.term}</dt><dd>{point.text}</dd></div>
+                  ))}
+                </dl>
+              )}
+              {focusedImage.more?.length > 0 && (moreSrc === focusedImage.src ? (
+                <div className="work-card-more" id="work-more">
+                  {focusedImage.more.map((text) => <p key={text}>{text}</p>)}
+                  <button className="work-card-more-toggle is-open" onClick={() => setMoreSrc(null)} aria-expanded="true" aria-controls="work-more">RÉDUIRE ▲</button>
+                </div>
+              ) : (
+                <button className="work-card-more-toggle" onClick={() => setMoreSrc(focusedImage.src)} aria-expanded="false" aria-controls="work-more">EN SAVOIR PLUS ▼</button>
               ))}
               {focusedImage.link && (
                 <a className="work-card-link" href={focusedImage.link} target="_blank" rel="noopener noreferrer">VOIR LE SITE ↗</a>
@@ -4870,7 +4875,7 @@ function App() {
       {sceneError && <div className="error-message" role="alert">La scène 3D ne peut pas être affichée : {sceneError}</div>}
       {audioError && <div className="error-message" role="status">{audioError}</div>}
 
-      <footer className={`bottom-hud ${controlsVisible ? 'is-expanded' : 'is-collapsed'}`} hidden={Boolean(currentHouse && !storyCollapsed && (storyExpanded || isDuo))}>
+      <footer className={`bottom-hud ${controlsVisible ? 'is-expanded' : 'is-collapsed'} ${controlsClosing ? 'is-closing' : ''}`} hidden={Boolean(currentHouse && !storyCollapsed && (storyExpanded || isDuo))}>
         <div className="walking-state" hidden={!controlsVisible}><span className={isWalking ? 'moving' : ''} />{currentHouse ? 'À L’INTÉRIEUR' : isWalking ? 'EN PROMENADE' : 'EXPLORATION LIBRE'}</div>
         <div id="movement-controls" className="movement-tools" hidden={!controlsVisible}>
           <div className="keyboard-hint">
@@ -4909,8 +4914,8 @@ function App() {
         </div>
         <button
           className={`round-button controls-toggle ${controlsVisible ? 'is-open' : ''}`}
-          onClick={() => setControlsVisible((visible) => !visible)}
-          aria-expanded={controlsVisible}
+          onClick={toggleControls}
+          aria-expanded={controlsVisible && !controlsClosing}
           aria-controls="movement-controls"
           aria-label={controlsVisible ? 'Masquer les commandes' : 'Afficher les commandes'}
         >
