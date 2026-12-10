@@ -543,13 +543,12 @@ kbd {
 
 .house-picker-list {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 16px;
   overflow-y: auto;
   padding: 4px 8px 10px 4px;
 }
 
-.house-picker-list > button {
+.picker-street > button {
   display: flex;
   min-width: 0;
   align-items: center;
@@ -565,16 +564,36 @@ kbd {
   transition: transform .15s, box-shadow .15s;
 }
 
-.house-picker-list > button:nth-child(4n + 2) { background-color: var(--blue); transform: rotate(.7deg); }
-.house-picker-list > button:nth-child(4n + 3) { background-color: var(--pink); transform: rotate(.5deg); }
-.house-picker-list > button:nth-child(4n + 4) { background-color: var(--green); transform: rotate(-.8deg); }
+/* Tous les boutons ont la même couleur : la couleur ne veut rien dire, seul le numéro compte. */
+.picker-street > button:nth-child(4n + 2) { transform: rotate(.7deg); }
+.picker-street > button:nth-child(4n + 3) { transform: rotate(.5deg); }
+.picker-street > button:nth-child(4n + 4) { transform: rotate(-.8deg); }
 
-.house-picker-list > button:hover,
-.house-picker-list > button:focus-visible {
+.picker-street > button:hover,
+.picker-street > button:focus-visible {
   z-index: 1;
   box-shadow: 6px 6px 0 var(--ink);
   transform: rotate(0) scale(1.04);
 }
+
+.picker-street { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.picker-street-name {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0;
+  padding: 5px 12px 3px;
+  border: 3px solid var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+  transform: rotate(-.6deg);
+}
+.picker-street-name strong { font: 20px/1 var(--display); letter-spacing: 1.2px; }
+.picker-street-name small { font: italic 700 13px/1 var(--comic); opacity: .85; }
+.picker-street-name.is-street-0 strong { color: #f2c94c; }
+.picker-street-name.is-street-1 strong { color: #8fd3c7; }
+.picker-street-name.is-street-2 strong { color: #f4a6a0; }
 
 .picker-number {
   display: grid;
@@ -1780,7 +1799,7 @@ kbd {
   .house-picker { top: 186px; right: 12px; left: 12px; width: auto; max-height: calc(100svh - 380px); padding: 36px 12px 12px; }
   .picker-heading h2 { font-size: 30px; }
   .house-picker-list { gap: 7px; }
-  .house-picker-list > button { gap: 6px; padding: 6px; }
+  .picker-street > button { gap: 6px; padding: 6px; }
   .picker-number { width: 28px; height: 28px; flex-basis: 28px; font-size: 14px; }
   .picker-copy strong { font-size: 15px; }
   .picker-copy small { font-size: 10px; }
@@ -2087,3 +2106,41 @@ kbd {
 .bottom-hud.is-collapsed { left: 44px; bottom: 22px; }
 .house-action.is-explore { background: var(--paper); color: var(--ink); text-shadow: none; }
 .house-action.is-explore:hover { background: var(--caption); }
+
+/* Choix de la lumière du quartier (menu Météo) */
+.light-modes { display: grid; gap: 6px; margin: 8px 0 4px; }
+.light-mode {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 10px 5px;
+  border: 3px solid var(--ink);
+  background: var(--paper);
+  box-shadow: 3px 3px 0 var(--ink);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.light-mode strong { font: 15px/1 var(--display); letter-spacing: 1px; }
+.light-mode small { font: italic 700 11px/1.2 var(--comic); opacity: .8; }
+.light-mode.is-on { background: var(--yellow-soft); }
+.light-mode.is-on strong::before { content: '✓ '; }
+.light-mode:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--ink); }
+
+/* Mention « Visuels assistés par IA », en bas à droite, toujours lisible mais discrète */
+.ai-credit {
+  position: absolute;
+  z-index: 4;
+  right: 18px;
+  bottom: 14px;
+  margin: 0;
+  padding: 4px 10px 3px;
+  border: 2px solid var(--ink);
+  background: rgba(251, 246, 234, .88);
+  color: var(--ink);
+  font: italic 700 12px/1.2 var(--comic);
+  letter-spacing: .3px;
+  pointer-events: none;
+}
+@media (max-width: 760px) { .ai-credit { right: 10px; bottom: 8px; font-size: 10px; } }

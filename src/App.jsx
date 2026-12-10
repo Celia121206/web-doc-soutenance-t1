@@ -1,14 +1,80 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { houses } from './data/houses.js'
+import { houses, streets } from './data/houses.js'
 import './App.css'
 
-const alleyStart = 7
-const alleyEnd = -84
-const streetWidth = 7.2
-const houseOffsetX = 11.8
-const sidewalkOuter = 5.3
+// ---------- Plan du quartier : un rond-point au centre, une rue par thème ----------
+// Des petites rues : chaussée étroite, trottoirs fins.
+const roadHalf = 2.3
+const sidewalkOuter = 3.6
+// Distance entre l'axe de la rue et le centre de chaque maison.
+const houseOffsetX = 10.1
+const islandRadius = 4.2
+const ringRoadOuter = 8.4
+const ringSidewalkOuter = 10
+const firstHouseAt = 22
+const houseSpacing = 14
+const startDistance = 22
+// Rue d'arrivée au sud (on regarde le rond-point), puis les rues à thème : à gauche, en face, à droite.
+const streetDirections = [[-1, 0], [0, -1], [1, 0]]
+const layoutStreets = [
+  { id: 'entree', direction: [0, 1], length: 34, houses: [] },
+  ...streets.map((street, index) => {
+    const count = street.to - street.from + 1
+    return { ...street, direction: streetDirections[index], length: firstHouseAt + (Math.ceil(count / 2) - 1) * houseSpacing + 10 }
+  }),
+].map((street) => {
+  const [dx, dz] = street.direction
+  // n : la perpendiculaire. Côté -1 = à gauche quand on s'éloigne du rond-point.
+  return { ...street, dx, dz, nx: -dz, nz: dx }
+})
+const streetPoint = (street, along, across) => ({ x: street.dx * along + street.nx * across, z: street.dz * along + street.nz * across })
+const startPoint = streetPoint(layoutStreets[0], startDistance, 0)
+
+// Où se trouve chaque maison, et dans quel sens elle regarde (sa façade fait face à la rue).
+function housePlacement(house) {
+  const street = layoutStreets[house.street + 1]
+  const along = firstHouseAt + house.row * houseSpacing - (house.side === 1 ? 2 : 0)
+  const center = streetPoint(street, along, house.side * houseOffsetX)
+  const frontX = -house.side * street.nx
+  const frontZ = -house.side * street.nz
+  return { street, along, center, yaw: Math.atan2(frontX, frontZ) }
+}
+
+// À quelle distance on est sorti des rues (0 = on est bien sur la chaussée ou un trottoir).
+function outsideStreets(x, z) {
+  const radius = Math.hypot(x, z)
+  const ringIn = islandRadius + 0.45
+  const ringOut = ringSidewalkOuter - 0.35
+  if (radius >= ringIn && radius <= ringOut) return 0
+  let best = radius > ringOut ? radius - ringOut : ringIn - radius
+  for (const street of layoutStreets) {
+    const along = x * street.dx + z * street.dz
+    const across = x * street.nx + z * street.nz
+    const alongOut = along < ringRoadOuter - 1 ? ringRoadOuter - 1 - along : Math.max(0, along - (street.length - 0.6))
+    const acrossOut = Math.max(0, Math.abs(across) - (sidewalkOuter - 0.3))
+    if (alongOut === 0 && acrossOut === 0) return 0
+    best = Math.min(best, Math.hypot(alongOut, acrossOut))
+  }
+  return best
+}
+
+// Ce qu'il y a au sol à cet endroit : île du rond-point, chaussée, trottoir ou pelouse.
+function surfaceAt(x, z) {
+  const radius = Math.hypot(x, z)
+  if (radius < islandRadius) return 'island'
+  if (radius < ringRoadOuter) return 'road'
+  let surface = radius < ringSidewalkOuter ? 'sidewalk' : 'grass'
+  for (const street of layoutStreets) {
+    const along = x * street.dx + z * street.dz
+    const across = Math.abs(x * street.nx + z * street.nz)
+    if (along < ringRoadOuter - 1 || along > street.length) continue
+    if (across < roadHalf) return 'road'
+    if (across < sidewalkOuter) surface = 'sidewalk'
+  }
+  return surface
+}
 const foliage = ['#d2a237', '#c8902c', '#ddb24c', '#b97a28', '#c46a2a']
 
 const materials = (color, options = {}) => new THREE.MeshStandardMaterial({
@@ -177,7 +243,29 @@ function getTextures() {
       }
     }
   })
-  textureCache = { siding, shingles }
+  // Enduit : un crépi presque uni, avec un léger grain.
+  const stucco = makeCanvasTexture(256, (context, size) => {
+    context.fillStyle = '#f2f2f2'
+    context.fillRect(0, 0, size, size)
+    for (let index = 0; index < 2600; index += 1) {
+      const light = 200 + Math.floor(Math.random() * 55)
+      context.fillStyle = `rgba(${light}, ${light}, ${light}, .5)`
+      context.fillRect(Math.random() * size, Math.random() * size, 2, 2)
+    }
+  })
+  // Tôle ondulée / rideau métallique : bandes horizontales.
+  const ribbed = makeCanvasTexture(256, (context, size) => {
+    const rib = size / 16
+    for (let index = 0; index < 16; index += 1) {
+      const gradient = context.createLinearGradient(0, index * rib, 0, index * rib + rib)
+      gradient.addColorStop(0, '#ffffff')
+      gradient.addColorStop(0.5, '#d8d8d8')
+      gradient.addColorStop(1, '#9a9a9a')
+      context.fillStyle = gradient
+      context.fillRect(0, index * rib, size, rib)
+    }
+  })
+  textureCache = { siding, shingles, stucco, ribbed }
   return textureCache
 }
 
@@ -370,7 +458,9 @@ function refreshHouseSigns() {
 
 function makeHouse(scene, house, index) {
   const { facade } = house
-  const { siding, shingles } = getTextures()
+  if (facade.kind === 'local') return makeLocal(scene, house)
+  const textures = getTextures()
+  const { shingles } = textures
   const leafAnchors = scene.userData.leafAnchors || (scene.userData.leafAnchors = [])
   const group = new THREE.Group()
   const width = 5.6 + (index % 3) * 0.3
@@ -378,7 +468,10 @@ function makeHouse(scene, house, index) {
   const frontZ = depth / 2
   const frontFace = frontZ
   const baseY = 0.45
-  const wallHeight = 2.9
+  // Une maison à étage a des murs deux fois plus hauts (et une deuxième rangée de fenêtres).
+  const storeys = facade.storeys || 1
+  const groundHeight = 2.9
+  const wallHeight = storeys === 2 ? 5.3 : groundHeight
   const wallTop = baseY + wallHeight
   const hasGarage = facade.shape === 'awning' || facade.shape === 'balcony'
   const porchWidth = 2.9
@@ -388,10 +481,11 @@ function makeHouse(scene, house, index) {
   const doorHeight = 2.2
   const doorX = porchX - 0.45
   const leftCenter = (-width / 2 + porchX - porchWidth / 2) / 2
-  const lit = (n) => (index + n) % 3 === 0
+  // Au coucher du soleil, la plupart des fenêtres sont allumées.
+  const lit = (n) => (index + n) % 3 !== 1
   const wallColor = new THREE.Color(facade.wallColor)
   const palette = {
-    wall: new THREE.MeshStandardMaterial({ map: siding, color: wallColor, roughness: 0.9 }),
+    wall: new THREE.MeshStandardMaterial({ map: textures.siding, color: wallColor, roughness: 0.9 }),
     roof: new THREE.MeshStandardMaterial({ map: shingles, color: new THREE.Color(facade.roofColor).multiplyScalar(1.25), roughness: 0.95 }),
     trim: materials(facade.trimColor, { roughness: 0.7 }),
     door: materials(facade.doorColor, { roughness: 0.6 }),
@@ -429,19 +523,31 @@ function makeHouse(scene, house, index) {
     for (const cornerZ of [-depth / 2, depth / 2]) addBox(group, palette.trim, [cornerX, wallY, cornerZ], [0.15, wallHeight, 0.15])
   }
 
-  // Toit principal à deux pans, faîtage parallèle à la rue.
-  const ridgeY = wallTop + (facade.floors === 2 ? 2.4 : 1.85)
+  // Toit : à deux pans, pentu ou plat (maison moderne).
+  const roofType = facade.roof || 'gable'
+  const pitched = roofType === 'gable' || roofType === 'steep'
   const eaveY = wallTop - 0.2
   const roofRun = depth / 2 + 0.55
   const roofLength = width + 0.8
-  for (const direction of [0, Math.PI]) {
-    addRoofSlab(group, palette, { origin: [0, 0], ridgeY, eaveY, run: roofRun, length: roofLength, direction, leafAnchors })
+  let ridgeY = wallTop + (facade.floors === 2 ? 2.4 : 1.85)
+  if (roofType === 'steep') ridgeY = wallTop + (facade.floors === 2 ? 2.9 : 2.4)
+  if (pitched) {
+    for (const direction of [0, Math.PI]) {
+      addRoofSlab(group, palette, { origin: [0, 0], ridgeY, eaveY, run: roofRun, length: roofLength, direction, leafAnchors })
+    }
+    addBox(group, palette.roof, [0, ridgeY + 0.07, 0], [roofLength, 0.12, 0.26])
+    for (const side of [-1, 1]) {
+      addGableWall(group, palette.wall, depth, (ridgeY - wallTop) * 0.96, [side * (width / 2 - 0.08), wallTop, 0], Math.PI / 2)
+    }
+    addWindow(group, { x: width / 2 + 0.01, y: wallTop + 0.6, z: 0, width: 0.5, height: 0.5, rotationY: Math.PI / 2, palette, lit: lit(1) })
+  } else {
+    // Toit plat débordant, avec un acrotère sombre : look moderne.
+    addBox(group, palette.roof, [0, wallTop + 0.08, 0], [width + 0.7, 0.22, depth + 0.7])
+    addBox(group, palette.trim, [0, wallTop + 0.24, depth / 2 + 0.33], [width + 0.7, 0.12, 0.06])
+    addBox(group, palette.trim, [0, wallTop + 0.24, -depth / 2 - 0.33], [width + 0.7, 0.12, 0.06])
+    for (const side of [-1, 1]) addBox(group, palette.trim, [side * (width / 2 + 0.33), wallTop + 0.24, 0], [0.06, 0.12, depth + 0.7])
+    ridgeY = wallTop + 0.6
   }
-  addBox(group, palette.roof, [0, ridgeY + 0.07, 0], [roofLength, 0.12, 0.26])
-  for (const side of [-1, 1]) {
-    addGableWall(group, palette.wall, depth, (ridgeY - wallTop) * 0.96, [side * (width / 2 - 0.08), wallTop, 0], Math.PI / 2)
-  }
-  addWindow(group, { x: width / 2 + 0.01, y: wallTop + 0.6, z: 0, width: 0.5, height: 0.5, rotationY: Math.PI / 2, palette, lit: lit(1) })
 
   // Cheminée en brique.
   const chimneyHeight = ridgeY + 0.7 - (wallTop - 0.4)
@@ -455,12 +561,12 @@ function makeHouse(scene, house, index) {
     const bayTop = baseY + 2.45
     addTexturedBox(group, palette.wall, [leftCenter, (baseY + 0.25 + bayTop) / 2, frontZ + bayDepth / 2], [bayWidth, bayTop - baseY - 0.25, bayDepth])
     addBox(group, palette.foundation, [leftCenter, (baseY + 0.25) / 2, frontZ + bayDepth / 2], [bayWidth + 0.05, baseY + 0.25, bayDepth + 0.05])
-    addWindow(group, { x: leftCenter, y: baseY + 1.4, z: frontZ + bayDepth, width: 1.5, height: 1.25, palette, lit: lit(0) })
+    addWindow(group, { x: leftCenter, y: baseY + 1.4, z: frontZ + bayDepth, width: 1.5, height: 1.25, palette, lit: true })
     addRoofSlab(group, palette, { origin: [leftCenter, frontZ], ridgeY: bayTop + 0.42, eaveY: bayTop, run: bayDepth + 0.2, length: bayWidth + 0.3, direction: 0 })
   } else {
-    for (const offset of [-0.48, 0.48]) {
-      addWindow(group, { x: leftCenter + offset, y: baseY + 1.45, z: frontFace, width: 0.78, height: 1.25, palette, lit: lit(0) })
-    }
+    ;[-0.48, 0.48].forEach((offset, windowIndex) => {
+      addWindow(group, { x: leftCenter + offset, y: baseY + 1.45, z: frontFace, width: 0.78, height: 1.25, palette, lit: lit(windowIndex) })
+    })
   }
   addWindow(group, { x: porchX + 0.75, y: baseY + 1.45, z: frontFace, width: 0.82, height: 1.25, palette, lit: lit(2) })
   for (const side of [-1, 1]) {
@@ -470,8 +576,41 @@ function makeHouse(scene, house, index) {
   }
   addWindow(group, { x: 0, y: baseY + 1.45, z: -depth / 2, width: 0.9, height: 1.2, rotationY: Math.PI, palette })
 
-  // Lucarne pour les maisons à étage.
-  if (facade.floors === 2) {
+  // Étage : une rangée de fenêtres en façade et sur les côtés, et un bandeau entre les deux niveaux.
+  if (storeys === 2) {
+    const upperY = baseY + groundHeight + 1.25
+    addBox(group, palette.trim, [0, baseY + groundHeight + 0.05, frontFace + 0.03], [width + 0.06, 0.14, 0.08])
+    for (const x of [leftCenter - 0.48, leftCenter + 0.48, porchX + 0.1, porchX + 1.0]) {
+      addWindow(group, { x, y: upperY, z: frontFace, width: 0.72, height: 1.1, palette, lit: lit(Math.round(x * 3)) })
+    }
+    for (const side of [-1, 1]) {
+      for (const offsetZ of [-1.4, 1.2]) {
+        addWindow(group, { x: side * width / 2, y: upperY, z: offsetZ, width: 0.75, height: 1.05, rotationY: side * Math.PI / 2, palette, lit: lit(side + 4) && offsetZ < 0 })
+      }
+    }
+  }
+
+  // Aile en L sur le côté (pour les maisons sans garage) : un volume plus bas, avec son propre toit.
+  if (facade.wing && !hasGarage) {
+    const wingWidth = 3.0
+    const wingDepth = 4.2
+    const wingHeight = 2.6
+    const wingX = -(width / 2 + wingWidth / 2 - 0.05)
+    const wingZ = -depth / 2 + wingDepth / 2 + 0.2
+    const wingTop = baseY + wingHeight
+    addBox(group, palette.foundation, [wingX, (baseY - 0.1) / 2, wingZ], [wingWidth + 0.1, baseY + 0.1, wingDepth + 0.1])
+    addTexturedBox(group, palette.wall, [wingX, baseY + wingHeight / 2, wingZ], [wingWidth, wingHeight, wingDepth])
+    addBox(group, palette.trim, [wingX, wingTop - 0.08, wingZ], [wingWidth + 0.06, 0.16, wingDepth + 0.06])
+    const wingRidge = wingTop + 1.3
+    for (const direction of [Math.PI / 2, -Math.PI / 2]) {
+      addRoofSlab(group, palette, { origin: [wingX, wingZ], ridgeY: wingRidge, eaveY: wingTop - 0.15, run: wingWidth / 2 + 0.35, length: wingDepth + 0.5, direction, leafAnchors })
+    }
+    addGableWall(group, palette.wall, wingWidth, wingRidge - wingTop - 0.1, [wingX, wingTop, wingZ + wingDepth / 2 - 0.06])
+    addWindow(group, { x: wingX, y: baseY + 1.35, z: wingZ + wingDepth / 2, width: 1.3, height: 1.1, palette, lit: lit(5) })
+  }
+
+  // Lucarne pour les maisons avec un grenier.
+  if (facade.floors === 2 && pitched && storeys === 1) {
     const dormerX = facade.shape === 'bay' ? porchX : leftCenter
     const dormerZ = frontZ - 0.35
     const surfaceY = ridgeY - (dormerZ / roofRun) * (ridgeY - eaveY)
@@ -488,7 +627,7 @@ function makeHouse(scene, house, index) {
 
   // Porche couvert à colonnes, sous un pignon en façade.
   const porchFrontZ = frontZ + porchDepth
-  const porchEave = wallTop - 0.1
+  const porchEave = baseY + groundHeight - 0.1
   addBox(group, palette.deck, [porchX, baseY - 0.06, frontZ + porchDepth / 2], [porchWidth, 0.12, porchDepth])
   addBox(group, palette.foundation, [porchX, (baseY - 0.12) / 2, frontZ + porchDepth / 2], [porchWidth - 0.1, baseY - 0.12, porchDepth - 0.1])
   for (let step = 0; step < 3; step += 1) {
@@ -507,22 +646,28 @@ function makeHouse(scene, house, index) {
   addRailing(group, palette, [doorX + 0.66, porchFrontZ - columnInset], [porchX + porchWidth / 2 - columnInset - 0.1, porchFrontZ - columnInset], baseY)
   addBox(group, palette.trim, [porchX, porchEave - 0.12, porchFrontZ - columnInset], [porchWidth, 0.26, 0.26])
   addBox(group, palette.trim, [porchX, porchEave + 0.02, frontZ + porchDepth / 2], [porchWidth, 0.06, porchDepth])
-  const porchRoofBack = 0.9
-  const porchRoofFront = porchFrontZ + 0.3
-  const porchRidge = porchEave + 1.35
-  for (const direction of [Math.PI / 2, -Math.PI / 2]) {
-    addRoofSlab(group, palette, {
-      origin: [porchX, (porchRoofBack + porchRoofFront) / 2],
-      ridgeY: porchRidge,
-      eaveY: porchEave - 0.05,
-      run: porchWidth / 2 + 0.3,
-      length: porchRoofFront - porchRoofBack,
-      direction,
-      leafAnchors,
-    })
+  if (roofType === 'flat') {
+    // Maison moderne : un auvent plat au lieu du petit pignon.
+    addBox(group, palette.roof, [porchX, porchEave + 0.12, frontZ + porchDepth / 2 + 0.1], [porchWidth + 0.3, 0.16, porchDepth + 0.4])
+    addBox(group, palette.trim, [porchX, porchEave + 0.22, porchFrontZ + 0.3], [porchWidth + 0.3, 0.1, 0.05])
+  } else {
+    const porchRoofBack = 0.9
+    const porchRoofFront = porchFrontZ + 0.3
+    const porchRidge = porchEave + 1.35
+    for (const direction of [Math.PI / 2, -Math.PI / 2]) {
+      addRoofSlab(group, palette, {
+        origin: [porchX, (porchRoofBack + porchRoofFront) / 2],
+        ridgeY: porchRidge,
+        eaveY: porchEave - 0.05,
+        run: porchWidth / 2 + 0.3,
+        length: porchRoofFront - porchRoofBack,
+        direction,
+        leafAnchors,
+      })
+    }
+    addGableWall(group, palette.wall, porchWidth + 0.1, porchRidge - porchEave - 0.1, [porchX, porchEave + 0.05, porchFrontZ - 0.05])
+    addWindow(group, { x: porchX, y: porchEave + 0.5, z: porchFrontZ + 0.02, width: 0.42, height: 0.42, palette, lit: lit(2) })
   }
-  addGableWall(group, palette.wall, porchWidth + 0.1, porchRidge - porchEave - 0.1, [porchX, porchEave + 0.05, porchFrontZ - 0.05])
-  addWindow(group, { x: porchX, y: porchEave + 0.5, z: porchFrontZ + 0.02, width: 0.42, height: 0.42, palette, lit: lit(2) })
 
   // Porte d'entrée, montée sur une charnière à gauche.
   addBox(group, palette.trim, [doorX - doorWidth / 2 - 0.07, baseY + doorHeight / 2, frontFace + 0.04], [0.13, doorHeight + 0.08, 0.1])
@@ -589,6 +734,19 @@ function makeHouse(scene, house, index) {
     addBox(group, palette.concrete, [garageX, 0.02, (garageFront + pathEnd) / 2], [2.8, 0.06, pathEnd - garageFront])
   }
 
+  // Petite clôture blanche devant le jardin (ouverte devant l'allée).
+  if (facade.fence && !hasGarage) {
+    const fenceZ = pathEnd - 0.5
+    const picket = palette.trim
+    for (let x = -width / 2 - 0.9; x <= width / 2 + 0.9; x += 0.28) {
+      if (Math.abs(x - doorX) < 0.7) continue
+      addBox(group, picket, [x, 0.42, fenceZ], [0.07, 0.84, 0.04])
+    }
+    for (const [from, to] of [[-width / 2 - 0.9, doorX - 0.7], [doorX + 0.7, width / 2 + 0.9]]) {
+      for (const y of [0.3, 0.66]) addBox(group, picket, [(from + to) / 2, y, fenceZ - 0.03], [to - from, 0.06, 0.03])
+    }
+  }
+
   // Allée en dalles jusqu'au trottoir, buissons au pied de la façade.
   const stepsEnd = porchFrontZ + 0.9
   for (let slabZ = stepsEnd + 0.35; slabZ < pathEnd - 0.2; slabZ += 0.8) {
@@ -605,8 +763,9 @@ function makeHouse(scene, house, index) {
 
   addHouseSign(group, scene, house, { x: doorX + (index % 2 ? -1.35 : 1.35), z: pathEnd - 0.75 })
 
-  group.position.set(house.side * houseOffsetX, 0, -4 - house.row * 14 + (house.side === 1 ? 2 : 0))
-  group.rotation.y = house.side === -1 ? Math.PI / 2 : -Math.PI / 2
+  const placement = housePlacement(house)
+  group.position.set(placement.center.x, 0, placement.center.z)
+  group.rotation.y = placement.yaw
   scene.add(group)
   group.updateMatrixWorld(true)
 
@@ -617,6 +776,152 @@ function makeHouse(scene, house, index) {
   button.userData.approach = approach
   button.userData.bellPosition = bellPosition
   button.userData.side = house.side
+  // Face à la porte, et le point de la rue juste devant (pour y déposer le visiteur).
+  button.userData.yaw = placement.yaw
+  const spotAlong = approach.x * placement.street.dx + approach.z * placement.street.dz
+  button.userData.streetSpot = streetPoint(placement.street, spotAlong, house.side * 1.2)
+  buttonPlate.userData.houseId = house.id
+  return button
+}
+
+// La maison des Sources n'est pas une vraie maison : c'est un local technique,
+// pour montrer qu'il n'y a rien à « visiter » ici, seulement des références rangées.
+function localPlateTexture() {
+  return makeTexture(512, 192, (context) => {
+    context.fillStyle = '#f2c94c'
+    context.fillRect(0, 0, 512, 192)
+    context.fillStyle = '#1f1b1d'
+    context.fillRect(8, 8, 496, 176)
+    context.fillStyle = '#f2c94c'
+    context.textAlign = 'center'
+    context.font = 'bold 64px "Chalkboard SE", "Comic Sans MS", sans-serif'
+    context.fillText('LOCAL · SOURCES', 256, 92, 470)
+    context.font = '30px "Chalkboard SE", "Comic Sans MS", sans-serif'
+    context.fillText('Archives et références · accès libre', 256, 148, 470)
+  })
+}
+
+function makeLocal(scene, house) {
+  const { facade } = house
+  const { stucco, ribbed } = getTextures()
+  const group = new THREE.Group()
+  const width = 5.2
+  const depth = 4.4
+  const height = 2.9
+  const baseY = 0.12
+  const frontZ = depth / 2
+  const doorWidth = 0.95
+  const doorHeight = 2.1
+  const doorX = width / 2 - 1.05
+  const concrete = new THREE.MeshStandardMaterial({ map: stucco, color: facade.wallColor, roughness: 0.95 })
+  const metal = materials('#8d969c', { roughness: 0.45, metalness: 0.55 })
+  const dark = materials('#1d1c1f')
+  const steel = materials(facade.doorColor, { roughness: 0.5, metalness: 0.45 })
+
+  // Dalle, murs en béton, toit plat avec acrotère et gouttière.
+  addBox(group, materials('#8c877e', { roughness: 0.95 }), [0, baseY / 2, 0], [width + 0.3, baseY, depth + 0.3])
+  const wallY = baseY + height / 2
+  addTexturedBox(group, concrete, [0, wallY, -0.1], [width, height, depth - 0.2])
+  addBox(group, dark, [doorX, baseY + doorHeight / 2, frontZ - 0.12], [doorWidth + 0.1, doorHeight + 0.05, 0.1])
+  addBox(group, materials(facade.roofColor, { roughness: 0.9 }), [0, baseY + height + 0.1, 0], [width + 0.4, 0.2, depth + 0.4])
+  addBox(group, materials('#5a5d62'), [0, baseY + height + 0.28, frontZ + 0.17], [width + 0.4, 0.16, 0.06])
+  addBox(group, metal, [-width / 2 - 0.12, (baseY + height) / 2, frontZ + 0.1], [0.09, baseY + height, 0.09])
+
+  // Rideau métallique baissé, avec une bande jaune et noire.
+  const shutterWidth = 2.5
+  const shutterX = -width / 2 + 0.3 + shutterWidth / 2
+  addTexturedBox(group, new THREE.MeshStandardMaterial({ map: ribbed, color: '#a7aeb3', roughness: 0.5, metalness: 0.5 }), [shutterX, baseY + 1.1, frontZ - 0.02], [shutterWidth, 2.2, 0.06], [0, 0, 0], 1)
+  addBox(group, metal, [shutterX, baseY + 2.3, frontZ + 0.04], [shutterWidth + 0.2, 0.22, 0.14])
+  const hazard = makeTexture(256, 32, (context) => {
+    context.fillStyle = '#f2c94c'
+    context.fillRect(0, 0, 256, 32)
+    context.fillStyle = '#1f1b1d'
+    for (let x = -32; x < 256; x += 32) {
+      context.beginPath()
+      context.moveTo(x, 32); context.lineTo(x + 16, 0); context.lineTo(x + 32, 0); context.lineTo(x + 16, 32)
+      context.fill()
+    }
+  })
+  const band = new THREE.Mesh(new THREE.PlaneGeometry(shutterWidth, 0.16), new THREE.MeshStandardMaterial({ map: hazard, roughness: 0.7 }))
+  band.position.set(shutterX, baseY + 0.12, frontZ + 0.016)
+  group.add(band)
+
+  // Plaque « LOCAL · SOURCES » au-dessus de la porte, et une lampe grillagée.
+  const plateTexture = localPlateTexture()
+  const plateMaterial = new THREE.MeshStandardMaterial({ map: plateTexture, emissiveMap: plateTexture, emissive: '#ffffff', emissiveIntensity: 0.2, roughness: 0.8 })
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.71), plateMaterial)
+  plate.position.set(doorX - 0.2, baseY + doorHeight + 0.5, frontZ + 0.012)
+  group.add(plate)
+  const lamp = addBox(group, materials('#ffd38a', { emissive: '#ffb347', emissiveIntensity: 1.4 }), [doorX + 0.85, baseY + 2.25, frontZ + 0.12], [0.2, 0.16, 0.16])
+  lamp.castShadow = false
+  for (const offset of [-0.07, 0, 0.07]) addBox(group, dark, [doorX + 0.85 + offset, baseY + 2.25, frontZ + 0.21], [0.015, 0.18, 0.015])
+  scene.userData.glow?.push({ material: lamp.material, day: 0.3, night: 2.4 }, { material: plateMaterial, day: 0.15, night: 0.5 })
+
+  // Grille d'aération et coffret électrique.
+  addBox(group, metal, [doorX + 0.85, baseY + 0.7, frontZ + 0.02], [0.5, 0.35, 0.05])
+  for (let slat = -2; slat <= 2; slat += 1) addBox(group, dark, [doorX + 0.85, baseY + 0.7 + slat * 0.06, frontZ + 0.05], [0.44, 0.02, 0.02])
+  addBox(group, materials('#c9c4b8'), [-width / 2 - 0.02, baseY + 1.5, 0.6], [0.08, 0.6, 0.45])
+
+  // Cartons « ARCHIVES », une palette et une poubelle devant.
+  const cardboard = materials('#b68a55', { roughness: 0.95 })
+  const archiveLabel = makeLabel('ARCHIVES', '#efe6d0', '#3b2a1c')
+  for (const [x, y, z, size, turn] of [[-width / 2 - 0.55, 0.25, frontZ + 0.5, 0.5, 0.2], [-width / 2 - 0.5, 0.72, frontZ + 0.45, 0.44, -0.1], [-width / 2 - 1.15, 0.22, frontZ + 0.9, 0.44, 0.5]]) {
+    const box = addBox(group, cardboard, [x, y, z], [size, size * 0.9, size], [0, turn, 0])
+    const label = new THREE.Mesh(new THREE.PlaneGeometry(size * 0.7, size * 0.26), archiveLabel)
+    label.position.set(0, 0, size / 2 + 0.005)
+    box.add(label)
+  }
+  addBox(group, materials('#9a7b52', { roughness: 0.95 }), [-width / 2 - 0.55, 0.07, frontZ + 0.5], [1.0, 0.12, 0.8])
+  const bin = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.27, 0.9, 12), materials('#3f5a45', { roughness: 0.7 }))
+  bin.position.set(width / 2 + 0.5, 0.45, frontZ + 0.3)
+  group.add(bin)
+  addBox(group, materials('#2f4433'), [width / 2 + 0.5, 0.93, frontZ + 0.3], [0.66, 0.06, 0.66])
+
+  // Porte en acier, sur charnière (elle s'ouvre comme les autres).
+  addBox(group, metal, [doorX, baseY + doorHeight + 0.06, frontZ + 0.03], [doorWidth + 0.24, 0.12, 0.08])
+  for (const side of [-1, 1]) addBox(group, metal, [doorX + side * (doorWidth / 2 + 0.06), baseY + doorHeight / 2, frontZ + 0.03], [0.1, doorHeight, 0.08])
+  const doorPivot = new THREE.Group()
+  doorPivot.position.set(doorX - doorWidth / 2, baseY, frontZ - 0.02)
+  addBox(doorPivot, steel, [doorWidth / 2, doorHeight / 2, 0], [doorWidth, doorHeight, 0.07])
+  addBox(doorPivot, metal, [doorWidth - 0.14, 1.0, 0.06], [0.2, 0.04, 0.05])
+  addBox(doorPivot, dark, [doorWidth / 2, doorHeight * 0.8, 0.04], [doorWidth * 0.5, 0.18, 0.01])
+  group.add(doorPivot)
+
+  // Sonnette et numéro, comme sur les maisons.
+  const frontFace = frontZ
+  const buttonPlate = addBox(group, metal, [doorX - 0.8, baseY + 1.25, frontFace + 0.03], [0.26, 0.4, 0.05])
+  const button = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.08, 20), materials('#b8913f', { metalness: 0.5, roughness: 0.35 }))
+  button.rotation.x = Math.PI / 2
+  button.position.set(doorX - 0.8, baseY + 1.3, frontFace + 0.08)
+  button.userData.houseId = house.id
+  group.add(button)
+  const buttonLabel = new THREE.Mesh(new THREE.PlaneGeometry(0.22, 0.08), makeLabel('SONNER'))
+  buttonLabel.position.set(doorX - 0.8, baseY + 1.13, frontFace + 0.06)
+  group.add(buttonLabel)
+  const addressPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.36, 0.14), makeLabel(String(house.number).padStart(2, '0')))
+  addressPlate.position.set(doorX + 0.85, baseY + 1.75, frontFace + 0.03)
+  group.add(addressPlate)
+
+  // Allée en béton jusqu'au trottoir.
+  const pathEnd = houseOffsetX - sidewalkOuter + 0.1
+  addBox(group, materials('#a39e94', { roughness: 0.95 }), [doorX, 0.01, (frontZ + pathEnd) / 2], [1.2, 0.05, pathEnd - frontZ])
+  addHouseSign(group, scene, house, { x: doorX + 1.6, z: pathEnd - 0.75 })
+
+  const placement = housePlacement(house)
+  group.position.set(placement.center.x, 0, placement.center.z)
+  group.rotation.y = placement.yaw
+  scene.add(group)
+  group.updateMatrixWorld(true)
+
+  const approach = group.localToWorld(new THREE.Vector3(doorX, 0, frontFace + 1.45))
+  button.userData.house = house
+  button.userData.door = doorPivot
+  button.userData.approach = approach
+  button.userData.bellPosition = group.localToWorld(new THREE.Vector3(doorX - 0.8, 1.5, frontFace + 0.12))
+  button.userData.side = house.side
+  button.userData.yaw = placement.yaw
+  const spotAlong = approach.x * placement.street.dx + approach.z * placement.street.dz
+  button.userData.streetSpot = streetPoint(placement.street, spotAlong, house.side * 1.2)
   buttonPlate.userData.houseId = house.id
   return button
 }
@@ -713,23 +1018,130 @@ function addPine(scene, x, z, scale = 1) {
   }
 }
 
-function addStreetLamp(scene, x, z) {
+// Lampadaire : (towardX, towardZ) indique de quel côté se penche le bras (vers la chaussée).
+function addStreetLamp(scene, x, z, towardX = -Math.sign(x) || 1, towardZ = 0) {
+  const length = Math.hypot(towardX, towardZ) || 1
+  const ux = towardX / length
+  const uz = towardZ / length
   const metal = materials('#2f2e33', { roughness: 0.5, metalness: 0.4 })
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 4.2, 8), metal)
   pole.position.set(x, 2.1, z)
   scene.add(pole)
-  const arm = addBox(scene, metal, [x - Math.sign(x) * 0.35, 4.1, z], [0.75, 0.06, 0.06])
+  const arm = addBox(scene, metal, [x + ux * 0.35, 4.1, z + uz * 0.35], [0.06, 0.06, 0.75], [0, Math.atan2(ux, uz), 0])
   arm.castShadow = false
-  const bulb = addBox(scene, materials('#ffe2a8', { emissive: '#ffbf5e', emissiveIntensity: 1.6 }), [x - Math.sign(x) * 0.68, 3.95, z], [0.24, 0.18, 0.24])
+  const bulb = addBox(scene, materials('#ffe2a8', { emissive: '#ffbf5e', emissiveIntensity: 1.6 }), [x + ux * 0.68, 3.95, z + uz * 0.68], [0.24, 0.18, 0.24])
   bulb.castShadow = false
   const cone = new THREE.Mesh(
     new THREE.ConeGeometry(1.5, 3.85, 18, 1, true),
     new THREE.MeshBasicMaterial({ color: '#ffcf7a', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
   )
-  cone.position.set(x - Math.sign(x) * 0.68, 1.95, z)
+  cone.position.set(x + ux * 0.68, 1.95, z + uz * 0.68)
   cone.userData.noShadow = true
   scene.add(cone)
-  scene.userData.glow?.push({ material: bulb.material, day: 0.15, night: 2.6 }, { material: cone.material, property: 'opacity', day: 0, night: 0.05 })
+  // Une flaque de lumière chaude au sol, sous chaque lampadaire.
+  const pool = new THREE.Mesh(
+    new THREE.CircleGeometry(1.9, 24),
+    new THREE.MeshBasicMaterial({ color: '#ffb85c', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }),
+  )
+  pool.rotation.x = -Math.PI / 2
+  pool.position.set(x + ux * 0.68, 0.05, z + uz * 0.68)
+  pool.userData.noShadow = true
+  scene.add(pool)
+  scene.userData.glow?.push(
+    { material: bulb.material, day: 0.15, night: 2.6 },
+    { material: cone.material, property: 'opacity', day: 0, night: 0.05 },
+    { material: pool.material, property: 'opacity', day: 0, night: 0.16 },
+  )
+}
+
+// Panneau de rue façon BD : nom de la rue, thème et numéros des maisons.
+function streetSignTexture(title, subtitle, note, color) {
+  return makeCanvasTexture(512, (context) => {
+    context.canvas.height = 256
+    context.fillStyle = '#1f1b1d'
+    context.fillRect(0, 0, 512, 256)
+    context.fillStyle = color
+    context.fillRect(10, 10, 492, 236)
+    context.fillStyle = '#1f1b1d'
+    context.textAlign = 'center'
+    context.font = 'bold 54px "Chalkboard SE", "Comic Sans MS", sans-serif'
+    context.fillText(title.toUpperCase(), 256, 92, 470)
+    context.font = 'bold 34px "Chalkboard SE", "Comic Sans MS", sans-serif'
+    context.fillText(subtitle, 256, 158, 470)
+    if (note) {
+      context.font = '28px "Chalkboard SE", "Comic Sans MS", sans-serif'
+      context.fillText(note, 256, 210, 470)
+    }
+  })
+}
+
+const streetColors = ['#f2c94c', '#8fd3c7', '#f4a6a0']
+
+function addStreetSign(scene, street, index, { x, z, yaw }) {
+  // Deux poteaux, de chaque côté du panneau (jamais devant le texte).
+  const postMaterial = materials('#2f2e33', { roughness: 0.5, metalness: 0.4 })
+  for (const end of [-1, 1]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 3.3, 8), postMaterial)
+    post.position.set(x + Math.cos(yaw) * end * 1.18, 1.65, z - Math.sin(yaw) * end * 1.18)
+    scene.add(post)
+  }
+  const texture = streetSignTexture(street.name, street.theme, `Maisons ${street.from} à ${street.to}`, streetColors[index % streetColors.length])
+  const board = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.1, 0.07), [
+    materials('#1f1b1d'), materials('#1f1b1d'), materials('#1f1b1d'), materials('#1f1b1d'),
+    new THREE.MeshStandardMaterial({ map: texture, roughness: 0.8 }),
+    new THREE.MeshStandardMaterial({ map: texture, roughness: 0.8 }),
+  ])
+  board.position.set(x, 2.75, z)
+  board.rotation.y = yaw
+  scene.add(board)
+}
+
+// Le poteau du rond-point : une flèche par rue, qui pointe vers elle.
+function addSignpost(scene) {
+  const wood = materials('#7a5a3c', { roughness: 0.9 })
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 4.2, 8), wood)
+  pole.position.set(0, 0.12 + 2.1, 0)
+  scene.add(pole)
+  // Flèche dessinée vers la droite (tip) ou vers la gauche, texte toujours à l'endroit.
+  const arrowTexture = (street, index, pointsLeft) => makeCanvasTexture(512, (context) => {
+    context.canvas.height = 128
+    context.save()
+    if (pointsLeft) { context.translate(512, 0); context.scale(-1, 1) }
+    context.fillStyle = streetColors[index % streetColors.length]
+    context.beginPath()
+    context.moveTo(0, 0); context.lineTo(440, 0); context.lineTo(512, 64); context.lineTo(440, 128); context.lineTo(0, 128)
+    context.closePath(); context.fill()
+    context.lineWidth = 10; context.strokeStyle = '#1f1b1d'; context.stroke()
+    context.restore()
+    context.fillStyle = '#1f1b1d'
+    context.textAlign = 'center'
+    context.font = 'bold 50px "Chalkboard SE", "Comic Sans MS", sans-serif'
+    context.fillText(street.name.toUpperCase(), pointsLeft ? 297 : 215, 82, 400)
+  })
+  layoutStreets.slice(1).forEach((street, index) => {
+    const height = 3.7 - index * 0.62
+    const angle = Math.atan2(-street.dz, street.dx)
+    // Deux faces dos à dos : vue de chaque côté, la flèche pointe vers la rue et le texte se lit bien.
+    for (const [pointsLeft, turn] of [[false, 0], [true, Math.PI]]) {
+      const texture = arrowTexture(street, index, pointsLeft)
+      texture.wrapS = THREE.ClampToEdgeWrapping
+      const plank = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.6), new THREE.MeshStandardMaterial({ map: texture, transparent: true, alphaTest: 0.5, roughness: 0.85 }))
+      plank.position.set(street.dx * 1.32, height, street.dz * 1.32)
+      plank.rotation.y = angle + turn
+      scene.add(plank)
+    }
+  })
+}
+
+function addCrossing(scene, street, along) {
+  const paint = materials('#e7e1d1', { roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
+  for (let stripe = -1.6; stripe <= 1.6; stripe += 0.8) {
+    const point = streetPoint(street, along, stripe)
+    const mark = new THREE.Mesh(new THREE.PlaneGeometry(0.45, 1.5), paint)
+    mark.rotation.set(-Math.PI / 2, 0, Math.atan2(street.dx, street.dz))
+    mark.position.set(point.x, 0.008, point.z)
+    scene.add(mark)
+  }
 }
 
 function createStreet(scene) {
@@ -742,85 +1154,200 @@ function createStreet(scene) {
   addWeatherEffects(scene)
   const sun = new THREE.DirectionalLight('#ffcf96', 2.7)
   sun.castShadow = true
-  sun.shadow.mapSize.set(1536, 1536)
-  Object.assign(sun.shadow.camera, { left: -30, right: 30, top: 30, bottom: -30, near: 1, far: 140 })
+  sun.shadow.mapSize.set(2048, 2048)
+  Object.assign(sun.shadow.camera, { left: -32, right: 32, top: 32, bottom: -32, near: 1, far: 140 })
   sun.shadow.bias = -0.0004
   sun.shadow.normalBias = 0.03
   scene.add(sun)
   scene.add(sun.target)
   scene.userData.sun = sun
 
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(120, 300), materials('#7d7444', { roughness: 1 }))
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(280, 280), materials('#7d7444', { roughness: 1 }))
   ground.rotation.x = -Math.PI / 2
-  ground.position.set(0, -0.04, -60)
+  ground.position.set(0, -0.04, 0)
   scene.add(ground)
 
-  const road = new THREE.Mesh(new THREE.PlaneGeometry(streetWidth, 250), materials('#4f4e52', { roughness: 0.95 }))
-  road.rotation.x = -Math.PI / 2
-  road.position.set(0, -0.02, -50)
-  scene.add(road)
-  scene.userData.wet.push({ material: road.material, dry: road.material.color.clone(), wetColor: new THREE.Color('#2c2c33'), roughness: 0.95 })
-
+  const roadMaterial = materials('#4f4e52', { roughness: 0.95 })
+  scene.userData.wet.push({ material: roadMaterial, dry: roadMaterial.color.clone(), wetColor: new THREE.Color('#2c2c33'), roughness: 0.95 })
   const sidewalkMaterial = materials('#a8a399', { roughness: 0.95 })
   scene.userData.wet.push({ material: sidewalkMaterial, dry: sidewalkMaterial.color.clone(), wetColor: new THREE.Color('#77746e'), roughness: 0.95 })
-  const curbMaterial = materials('#8d8a84')
-  const sidewalkJointMaterial = materials('#8f8b82')
-  for (const side of [-1, 1]) {
-    const sidewalk = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 250), sidewalkMaterial)
-    sidewalk.rotation.x = -Math.PI / 2
-    sidewalk.position.set(side * 4.45, 0.015, -50)
-    scene.add(sidewalk)
-    addBox(scene, curbMaterial, [side * 3.55, 0.08, -50], [0.16, 0.18, 250])
-    for (let z = -172; z < 7; z += 1.6) {
-      const joint = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.012, 0.03), sidewalkJointMaterial)
-      joint.position.set(side * 4.45, 0.025, z)
-      scene.add(joint)
+  // Bordure en pierre claire, au même niveau que le trottoir surélevé (plus de petit muret).
+  const curbMaterial = materials('#c9c4b8', { roughness: 0.9 })
+  const jointMaterial = materials('#8f8b82')
+  const sidewalkTop = 0.12
+  // Un morceau d'anneau en relief (trottoir ou bordure du rond-point), entre deux angles au sol.
+  const ringPiece = (inner, outer, start, length, top, material) => {
+    const shape = new THREE.Shape()
+    const steps = 32
+    for (let step = 0; step <= steps; step += 1) {
+      const angle = start + (length * step) / steps
+      const point = [Math.cos(angle) * outer, -Math.sin(angle) * outer]
+      if (step === 0) shape.moveTo(...point)
+      else shape.lineTo(...point)
     }
+    for (let step = steps; step >= 0; step -= 1) {
+      const angle = start + (length * step) / steps
+      shape.lineTo(Math.cos(angle) * inner, -Math.sin(angle) * inner)
+    }
+    const mesh = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: top, bevelEnabled: false, curveSegments: 1 }), material)
+    mesh.rotation.x = -Math.PI / 2
+    scene.add(mesh)
+    return mesh
+  }
+  const roadMarking = materials('#d9d4c5', { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
+  const sidewalkWidth = sidewalkOuter - roadHalf
+
+  // Le rond-point : chaussée en anneau, trottoir tout autour (ouvert là où partent les rues).
+  const ringRoad = new THREE.Mesh(new THREE.RingGeometry(islandRadius - 0.1, ringRoadOuter + 0.05, 72), roadMaterial)
+  ringRoad.rotation.x = -Math.PI / 2
+  ringRoad.position.y = -0.02
+  scene.add(ringRoad)
+  const gap = Math.asin(roadHalf / ((ringRoadOuter + ringSidewalkOuter) / 2)) + 0.02
+  const streetAngles = layoutStreets.map((street) => Math.atan2(street.dz, street.dx)).sort((a, b) => a - b)
+  streetAngles.forEach((angle, index) => {
+    const next = streetAngles[(index + 1) % streetAngles.length] + (index === streetAngles.length - 1 ? Math.PI * 2 : 0)
+    const start = angle + gap
+    const length = next - gap - start
+    // Trottoir surélevé en arc, avec sa bordure claire côté chaussée.
+    ringPiece(ringRoadOuter + 0.2, ringSidewalkOuter, start, length, sidewalkTop, sidewalkMaterial)
+    ringPiece(ringRoadOuter, ringRoadOuter + 0.2, start, length, sidewalkTop + 0.005, curbMaterial)
+  })
+  // Pointillés au milieu de l'anneau.
+  for (let step = 0; step < 28; step += 1) {
+    const angle = (step / 28) * Math.PI * 2
+    const radius = (islandRadius + ringRoadOuter) / 2
+    const dash = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.8), roadMarking)
+    dash.rotation.set(-Math.PI / 2, 0, -angle)
+    dash.position.set(Math.cos(angle) * radius, 0.006, Math.sin(angle) * radius)
+    scene.add(dash)
   }
 
-  const roadMarking = materials('#d9d4c5')
-  for (let z = 5; z > -220; z -= 8) {
-    const centerLine = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 3.2), roadMarking)
-    centerLine.rotation.x = -Math.PI / 2
-    centerLine.position.set(0, 0.006, z)
-    scene.add(centerLine)
+  // L'île au centre : bordure, pelouse, massif fleuri et le poteau des directions.
+  const islandCurb = new THREE.Mesh(new THREE.CylinderGeometry(islandRadius, islandRadius, 0.22, 48), curbMaterial)
+  islandCurb.position.y = 0.06
+  scene.add(islandCurb)
+  const islandLawn = new THREE.Mesh(new THREE.CylinderGeometry(islandRadius - 0.16, islandRadius - 0.16, 0.06, 48), materials('#6f7a3e', { roughness: 1 }))
+  islandLawn.position.y = 0.16
+  scene.add(islandLawn)
+  const flowerColors = ['#d46a3a', '#f2c94c', '#c9566a', '#f4e1b5']
+  for (let index = 0; index < 26; index += 1) {
+    const angle = index * 2.39996
+    const radius = 1.3 + (index % 5) * 0.45
+    const flower = new THREE.Mesh(new THREE.DodecahedronGeometry(0.16 + (index % 3) * 0.05, 0), materials(flowerColors[index % flowerColors.length]))
+    flower.position.set(Math.cos(angle) * radius, 0.27, Math.sin(angle) * radius)
+    scene.add(flower)
+  }
+  addSignpost(scene)
+  for (const angle of [Math.PI / 4, (3 * Math.PI) / 4, (5 * Math.PI) / 4, (7 * Math.PI) / 4]) {
+    addTree(scene, Math.cos(angle) * 2.9, Math.sin(angle) * 2.9, 0.62, Math.round(angle * 3))
+  }
+  // Lampadaires autour du rond-point, entre les rues, penchés vers la chaussée.
+  for (const angle of [Math.PI / 4, (3 * Math.PI) / 4, (5 * Math.PI) / 4, (7 * Math.PI) / 4]) {
+    addStreetLamp(scene, Math.cos(angle) * 9.55, Math.sin(angle) * 9.55, -Math.cos(angle), -Math.sin(angle))
   }
 
+  // Chaque rue : chaussée étroite, trottoirs fins, bordures, passage piéton, lampadaires et arbres.
+  layoutStreets.forEach((street, streetIndex) => {
+    const roadStart = ringRoadOuter - 0.6
+    const roadLength = street.length - roadStart
+    const yaw = Math.atan2(street.dx, street.dz)
+    const middle = streetPoint(street, roadStart + roadLength / 2, 0)
+    const road = new THREE.Mesh(new THREE.PlaneGeometry(roadHalf * 2, roadLength), roadMaterial)
+    road.rotation.set(-Math.PI / 2, 0, yaw)
+    road.position.set(middle.x, -0.019, middle.z)
+    scene.add(road)
+    const walkStart = ringSidewalkOuter - 1.2
+    const walkLength = street.length - walkStart
+    for (const side of [-1, 1]) {
+      // Trottoir surélevé (une dalle) et sa bordure claire, au même niveau, côté chaussée.
+      const slab = streetPoint(street, walkStart + walkLength / 2, side * (roadHalf + 0.2 + (sidewalkWidth - 0.2) / 2))
+      addBox(scene, sidewalkMaterial, [slab.x, sidewalkTop / 2, slab.z], [sidewalkWidth - 0.2, sidewalkTop, walkLength], [0, yaw, 0])
+      const curbMiddle = streetPoint(street, walkStart + walkLength / 2, side * (roadHalf + 0.1))
+      addBox(scene, curbMaterial, [curbMiddle.x, (sidewalkTop + 0.005) / 2, curbMiddle.z], [0.2, sidewalkTop + 0.005, walkLength], [0, yaw, 0])
+      for (let along = ringSidewalkOuter + 0.8; along < street.length; along += 1.6) {
+        const point = streetPoint(street, along, side * (roadHalf + sidewalkWidth / 2))
+        const joint = new THREE.Mesh(new THREE.BoxGeometry(sidewalkWidth - 0.05, 0.012, 0.03), jointMaterial)
+        joint.rotation.y = yaw
+        joint.position.set(point.x, sidewalkTop + 0.004, point.z)
+        scene.add(joint)
+      }
+    }
+    for (let along = ringSidewalkOuter + 4; along < street.length - 1; along += 6) {
+      const point = streetPoint(street, along, 0)
+      const dash = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 2.4), roadMarking)
+      dash.rotation.set(-Math.PI / 2, 0, yaw)
+      dash.position.set(point.x, 0.006, point.z)
+      scene.add(dash)
+    }
+    addCrossing(scene, street, ringSidewalkOuter + 1.4)
+
+    // Fin de rue : une haie et deux arbres.
+    const end = streetPoint(street, street.length + 0.6, 0)
+    addBox(scene, materials('#4f5a2f', { roughness: 1 }), [end.x, 0.55, end.z], [sidewalkOuter * 2 + 1, 1.1, 0.9], [0, yaw, 0])
+    for (const side of [-1, 1]) {
+      const tree = streetPoint(street, street.length + 2.2, side * 2.6)
+      addTree(scene, tree.x, tree.z, 1.05, streetIndex * 3 + side)
+    }
+
+    // Lampadaires en quinconce, sur le trottoir, penchés vers la chaussée.
+    let lampSide = streetIndex % 2 ? 1 : -1
+    for (let along = ringSidewalkOuter + 6; along < street.length - 3; along += 12) {
+      const point = streetPoint(street, along, lampSide * (sidewalkOuter - 0.3))
+      addStreetLamp(scene, point.x, point.z, -lampSide * street.nx, -lampSide * street.nz)
+      lampSide = -lampSide
+    }
+
+    // Arbres sur les pelouses, entre les maisons, et une rangée de fond derrière.
+    for (let along = firstHouseAt - 7; along < street.length; along += houseSpacing) {
+      for (const side of [-1, 1]) {
+        const front = streetPoint(street, along + (side === 1 ? -2 : 0), side * (sidewalkOuter + 1.1))
+        addTree(scene, front.x, front.z, 0.85, streetIndex * 7 + Math.round(along) + side)
+        const back = streetPoint(street, along + 3, side * (houseOffsetX + 9 + (Math.round(along) % 3)))
+        if (Math.round(along / houseSpacing) % 2) addPine(scene, back.x, back.z, 1.15)
+        else addTree(scene, back.x, back.z, 1.2, streetIndex + Math.round(along))
+      }
+    }
+    if (streetIndex === 0) {
+      // Rue d'arrivée : pas de maisons, des arbres plus serrés de chaque côté.
+      for (let along = ringSidewalkOuter + 5; along < street.length; along += 5.5) {
+        for (const side of [-1, 1]) {
+          const point = streetPoint(street, along, side * (sidewalkOuter + 1.6 + ((Math.round(along) + side) % 3) * 0.6))
+          if ((Math.round(along) + side) % 2) addPine(scene, point.x, point.z, 1 + (Math.round(along) % 3) * 0.12)
+          else addTree(scene, point.x, point.z, 1, Math.round(along) + side)
+        }
+      }
+    } else {
+      const sign = streetPoint(street, ringSidewalkOuter + 2.4, -(sidewalkOuter + 0.15))
+      addStreetSign(scene, street, streetIndex - 1, { x: sign.x, z: sign.z, yaw })
+    }
+  })
+
+  // Collines tout autour du quartier.
   const hillMaterials = ['#6f6a42', '#7d6a3f', '#5f5f3c', '#86703f'].map((color) => materials(color, { roughness: 1 }))
-  for (let index = 0; index < 7; index += 1) {
+  for (let index = 0; index < 16; index += 1) {
+    const angle = (index / 16) * Math.PI * 2
     const hill = new THREE.Mesh(new THREE.SphereGeometry(1, 9, 6), hillMaterials[index % hillMaterials.length])
-    hill.scale.set(20 + (index % 3) * 5, 8 + (index % 2) * 4, 10)
-    hill.position.set(-48 + index * 16, 1, -132)
+    hill.scale.set(22 + (index % 3) * 6, 8 + (index % 2) * 5, 12)
+    hill.position.set(Math.cos(angle) * 105, 1, Math.sin(angle) * 105)
+    hill.rotation.y = -angle + Math.PI / 2
     scene.add(hill)
-  }
-
-  for (let row = 0; row < 9; row += 1) {
-    const z = -7 - row * 14
-    if (row % 2 === 0) {
-      addTree(scene, -6.2, z - 4, 0.95, row)
-      addTree(scene, 6.2, z - 5, 0.9, row + 2)
-    }
-    addPine(scene, -20 - (row % 3) * 2.5, z - 3, 1.1 + (row % 2) * 0.3)
-    addTree(scene, 18 + (row % 2) * 3, z + 2, 1.15, row + 3)
-    addTree(scene, -22, z + 6, 1.25, row + 1)
-    addPine(scene, 23, z - 5, 1.2)
-  }
-  for (let k = 0; k < 5; k += 1) {
-    addStreetLamp(scene, -5.0, 1 - k * 28)
-    addStreetLamp(scene, 5.0, -13 - k * 28)
   }
 
   // Feuilles mortes au sol (une seule instance pour toutes), en vraie forme de feuille d'érable.
   const leafTexture = leafShapeTexture()
   const leafGeometry = new THREE.PlaneGeometry(0.24, 0.24)
   const leafMaterial = new THREE.MeshStandardMaterial({ map: leafTexture, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.9 })
-  const groundLeaves = new THREE.InstancedMesh(leafGeometry, leafMaterial, 1400)
+  const groundLeaves = new THREE.InstancedMesh(leafGeometry, leafMaterial, 1800)
   const dummy = new THREE.Object3D()
   const leafColor = new THREE.Color()
+  const leafHeight = { road: 0.014, sidewalk: 0.135, grass: -0.02, island: 0.2 }
   for (let index = 0; index < groundLeaves.count; index += 1) {
-    const x = (Math.random() - 0.5) * 34
-    const ax = Math.abs(x)
-    dummy.position.set(x, ax < 3.55 ? 0.014 : ax < 5.3 ? 0.042 : -0.02, 6 - Math.random() * 124)
+    // Surtout le long des rues : on tire une rue, puis un point près d'elle.
+    const street = layoutStreets[index % layoutStreets.length]
+    const point = index % 5 === 0
+      ? { x: (Math.random() - 0.5) * 22, z: (Math.random() - 0.5) * 22 }
+      : streetPoint(street, ringRoadOuter + Math.random() * (street.length - ringRoadOuter), (Math.random() - 0.5) * 16)
+    dummy.position.set(point.x, leafHeight[surfaceAt(point.x, point.z)], point.z)
     dummy.rotation.set(-Math.PI / 2 + (Math.random() - 0.5) * 0.15, 0, Math.random() * Math.PI * 2)
     dummy.scale.setScalar(0.7 + Math.random() * 0.6)
     dummy.updateMatrix()
@@ -839,15 +1366,15 @@ function createStreet(scene) {
   for (let index = 0; index < 90; index += 1) {
     const leaf = new THREE.Mesh(leafGeometry, fallingMaterials[index % fallingMaterials.length])
     leaf.userData.noShadow = true
-    leaf.userData.reset = (initial = false) => {
-      // Elles partent des feuillages des arbres de la rue (x ≈ ±6), pas du ciel.
-      const side = Math.random() < 0.5 ? -1 : 1
-      leaf.position.set(side * (5.2 + Math.random() * 2.2), initial ? 0.4 + Math.random() * 3.6 : 2.6 + Math.random() * 1.8, 0)
-      leaf.userData.offsetZ = -8 - Math.random() * 26
+    // Elles tombent autour du visiteur, où qu'il soit dans le quartier.
+    leaf.userData.reset = (player, initial = false) => {
+      const angle = Math.random() * Math.PI * 2
+      const distance = 2 + Math.random() * 9
+      leaf.position.set((player?.x || 0) + Math.cos(angle) * distance, initial ? 0.4 + Math.random() * 3.6 : 2.6 + Math.random() * 1.8, (player?.z || 0) + Math.sin(angle) * distance)
       leaf.userData.speed = 0.35 + Math.random() * 0.45
       leaf.userData.sway = Math.random() * Math.PI * 2
     }
-    leaf.userData.reset(true)
+    leaf.userData.reset({ x: startPoint.x, z: startPoint.z }, true)
     scene.add(leaf)
     fallingLeaves.push(leaf)
   }
@@ -881,60 +1408,40 @@ function finishStreet(scene, buttons = []) {
   })
 }
 
-// ---------- Cycle jour / nuit et météo ----------
-
-const dayLength = 300
-const weatherPresets = {
-  soleil: { cloud: 0.08, rain: 0, wind: 0.22 },
-  vent: { cloud: 0.35, rain: 0, wind: 1 },
-  nuageux: { cloud: 0.68, rain: 0, wind: 0.45 },
-  pluie: { cloud: 1, rain: 1, wind: 0.6 },
+// ---------- Lumière : trois ambiances au choix, sans cycle ----------
+// Le soleil se couche au nord-ouest : de la rue d'arrivée, on le voit devant soi, un peu à gauche.
+// Les lampes du quartier sont allumées ; on choisit seulement si c'est un peu plus sombre ou plus clair.
+const sunsetAzimuth = Math.atan2(-0.78, -0.62)
+const lightPreset = (elevation, values) => ({
+  timeOfDay: 0.74,
+  sunAngle: Math.PI - Math.asin(elevation),
+  sunHeight: elevation,
+  sunAzimuth: sunsetAzimuth,
+  night: 0,
+  lights: 1,
+  cloud: 0.16,
+  rain: 0,
+  wind: 0.25,
+  icon: '☀',
+  ...values,
+})
+const lightPresets = {
+  soir: lightPreset(0.12, { day: 0.36, night: 0.12, golden: 1, sunStrength: 2.4, phase: 'SOIR', label: 'SOIR', icon: '☾', clock: '19:20', interiorSky: 'crepuscule' }),
+  coucher: lightPreset(0.3, { day: 0.6, golden: 1, sunStrength: 3.6, phase: 'CRÉPUSCULE', label: 'COUCHER DE SOLEIL', clock: '18:42', interiorSky: 'dore' }),
+  journee: lightPreset(0.45, { day: 0.88, golden: 0.5, sunStrength: 3.1, lights: 0.4, phase: 'FIN D’APRÈS-MIDI', label: 'FIN DE JOURNÉE', clock: '17:30', interiorSky: 'dore' }),
 }
-const weatherSequence = ['soleil', 'vent', 'nuageux', 'pluie', 'nuageux', 'soleil', 'vent', 'pluie']
-const weatherDuration = 45
-const weatherBlend = 12
+const lightModes = [
+  { id: 'soir', label: 'Soir', hint: 'Un peu plus sombre' },
+  { id: 'coucher', label: 'Coucher de soleil', hint: 'L’ambiance de départ' },
+  { id: 'journee', label: 'Fin de journée', hint: 'Un peu plus clair' },
+]
 
-function getWeather(time) {
-  const timeOfDay = (0.62 + time / dayLength) % 1
-  const slot = time / weatherDuration
-  const index = Math.floor(slot) % weatherSequence.length
-  const current = weatherSequence[index]
-  const next = weatherSequence[(index + 1) % weatherSequence.length]
-  const mix = THREE.MathUtils.smoothstep((slot % 1) * weatherDuration, weatherDuration - weatherBlend, weatherDuration)
-  const blend = (key) => THREE.MathUtils.lerp(weatherPresets[current][key], weatherPresets[next][key], mix)
-  const sunAngle = (timeOfDay - 0.25) * Math.PI * 2
-  const sunHeight = Math.sin(sunAngle)
-  const day = THREE.MathUtils.smoothstep(sunHeight, -0.12, 0.22)
-  const night = 1 - THREE.MathUtils.smoothstep(sunHeight, -0.25, 0)
-  const golden = THREE.MathUtils.clamp(1 - Math.abs(sunHeight - 0.06) / 0.3, 0, 1)
-  const hours = timeOfDay * 24
-  const dominant = mix < 0.5 ? current : next
-  const phase = hours < 5 ? 'NUIT' : hours < 7.5 ? 'AUBE' : hours < 11 ? 'MATIN' : hours < 14 ? 'MIDI' : hours < 17.5 ? 'APRÈS-MIDI' : hours < 20 ? 'CRÉPUSCULE' : 'NUIT'
-  const isNight = night > 0.6
-  const labels = {
-    soleil: [isNight ? 'CIEL ÉTOILÉ' : 'SOLEIL', isNight ? '☾' : '☀'],
-    vent: ['VENT & FEUILLES', '❦'],
-    nuageux: ['NUAGEUX', '☁'],
-    pluie: ['PLUIE', '☂'],
-  }
-  return {
-    timeOfDay,
-    sunAngle,
-    sunHeight,
-    day,
-    night,
-    golden,
-    cloud: blend('cloud'),
-    rain: blend('rain'),
-    wind: blend('wind'),
-    phase,
-    label: labels[dominant][0],
-    icon: labels[dominant][1],
-    clock: `${String(Math.floor(hours)).padStart(2, '0')}:${String(Math.floor((hours % 1) * 60)).padStart(2, '0')}`,
-  }
+function getWeather(mode = 'coucher') {
+  return lightPresets[mode] || lightPresets.coucher
 }
 
 function interiorSkyFor(weather) {
+  if (weather.interiorSky) return weather.interiorSky
   if (weather.night > 0.6) return 'nuit'
   if (weather.rain > 0.5) return 'pluie'
   if (weather.golden > 0.45) return weather.sunHeight > 0.08 ? 'dore' : 'crepuscule'
@@ -1084,7 +1591,12 @@ function updateWorld(scene, player, delta, time, weather) {
   scene.fog.color.copy(sky.material.uniforms.horizon.value)
   scene.fog.near = 45 - weather.rain * 22
   scene.fog.far = 175 - weather.rain * 75
-  sunDirection.set(-Math.cos(weather.sunAngle), Math.sin(weather.sunAngle), 0.35).normalize()
+  if (weather.sunAzimuth !== undefined) {
+    const flat = Math.cos(Math.asin(weather.sunHeight))
+    sunDirection.set(Math.cos(weather.sunAzimuth) * flat, weather.sunHeight, Math.sin(weather.sunAzimuth) * flat).normalize()
+  } else {
+    sunDirection.set(-Math.cos(weather.sunAngle), Math.sin(weather.sunAngle), 0.35).normalize()
+  }
   moonDirection.set(Math.cos(weather.sunAngle), -Math.sin(weather.sunAngle), -0.3).normalize()
   data.sunDisc.position.copy(anchor).addScaledVector(sunDirection, 160)
   data.sunHalo.position.copy(data.sunDisc.position)
@@ -1103,9 +1615,10 @@ function updateWorld(scene, player, delta, time, weather) {
   // Soleil (ou lune) qui tourne, ombres qui suivent le joueur.
   const useMoon = weather.sunHeight < -0.05
   const lightDirection = useMoon ? moonDirection : sunDirection
-  sun.position.copy(anchor).addScaledVector(lightDirection, 45)
-  sun.target.position.set(player.x, 0, player.z - 12)
-  const sunPart = 2.7 * THREE.MathUtils.smoothstep(weather.sunHeight, -0.05, 0.25) * (1 - weather.cloud * 0.75)
+  // Les ombres sont calculées autour de ce que le visiteur regarde.
+  sun.target.position.set(player.x - Math.sin(player.yaw || 0) * 10, 0, player.z - Math.cos(player.yaw || 0) * 10)
+  sun.position.copy(sun.target.position).addScaledVector(lightDirection, 45)
+  const sunPart = (weather.sunStrength ?? 2.7) * THREE.MathUtils.smoothstep(weather.sunHeight, -0.05, 0.25) * (1 - weather.cloud * 0.75)
   const moonPart = 0.5 * weather.night * (1 - weather.cloud * 0.6)
   sun.intensity = useMoon ? moonPart : sunPart
   sun.color.copy(useMoon ? lightColors.moon : lightColors.day).lerp(lightColors.golden, useMoon ? 0 : weather.golden * 0.8)
@@ -1114,7 +1627,7 @@ function updateWorld(scene, player, delta, time, weather) {
   hemisphere.groundColor.copy(lightColors.groundNight).lerp(lightColors.groundDay, weather.day)
 
   // Lampadaires, porches et fenêtres qui s'allument le soir.
-  const glow = Math.max(weather.night, weather.cloud * 0.35, 1 - weather.day)
+  const glow = weather.lights ?? Math.max(weather.night, weather.cloud * 0.35, 1 - weather.day)
   for (const item of data.glow || []) {
     item.material[item.property || 'emissiveIntensity'] = THREE.MathUtils.lerp(item.day, item.night, glow)
   }
@@ -1163,10 +1676,11 @@ function updateWorld(scene, player, delta, time, weather) {
     const leafData = leaf.userData
     leaf.position.y -= leafData.speed * (0.7 + weather.wind * 0.8) * delta
     leaf.position.x += (Math.sin(time * 1.3 + leafData.sway) * 0.6 + weather.wind * 1.8) * delta
-    leaf.position.z = player.z + leafData.offsetZ + Math.cos(time * 0.9 + leafData.sway) * 0.4
+    leaf.position.z += Math.cos(time * 0.9 + leafData.sway) * 0.4 * delta
     leaf.rotation.set(-1.1 + Math.sin(time * 2.1 + leafData.sway) * 0.7, Math.sin(time * 1.3 + leafData.sway) * 0.5, time * (0.6 + weather.wind) + leafData.sway)
-    if (leaf.position.y < 0.05 || Math.abs(leaf.position.x) > 10) leafData.reset()
+    if (leaf.position.y < 0.05 || Math.hypot(leaf.position.x - player.x, leaf.position.z - player.z) > 16) leafData.reset(player)
   })
+
 }
 
 // ---------- Intérieurs : textures et décor BD ----------
@@ -2859,7 +3373,250 @@ function addWorkDisplay(scene, work, index, { x, z, rotationY }) {
   return { index, group, hitArea, bubble, position: new THREE.Vector3(x, 1.5, z) }
 }
 
+// ---------- Intérieur du local des Sources : une réserve d'archives, pas une maison ----------
+function boxLabelTexture(text, color = '#efe6d0') {
+  return makeTexture(256, 96, (context) => {
+    context.fillStyle = color
+    context.fillRect(0, 0, 256, 96)
+    context.strokeStyle = '#3b2a1c'
+    context.lineWidth = 6
+    context.strokeRect(6, 6, 244, 84)
+    context.fillStyle = '#2b2118'
+    context.textAlign = 'center'
+    context.font = 'bold 40px "Chalkboard SE", "Comic Sans MS", sans-serif'
+    context.fillText(text, 128, 64, 230)
+  })
+}
+
+function corkBoardTexture() {
+  return makeTexture(1024, 640, (context) => {
+    context.fillStyle = '#b98a56'
+    context.fillRect(0, 0, 1024, 640)
+    for (let index = 0; index < 5000; index += 1) {
+      context.fillStyle = `rgba(${90 + Math.random() * 60}, ${60 + Math.random() * 40}, 30, .35)`
+      context.fillRect(Math.random() * 1024, Math.random() * 640, 3, 3)
+    }
+    context.fillStyle = '#1f1b1d'
+    context.textAlign = 'center'
+    context.font = 'bold 64px "Chalkboard SE", "Comic Sans MS", sans-serif'
+    context.fillText('LES SOURCES', 512, 82)
+    const cards = ['OUVRAGES', 'ŒUVRES NUMÉRIQUES', 'OUTILS', 'DESSINATEURS', 'QUESTIONNAIRES', 'INTELLIGENCE ARTIFICIELLE']
+    const colors = ['#f6efd9', '#f2d27a', '#cfe4dd', '#f4c7bd', '#f6efd9', '#d9d2ef']
+    cards.forEach((card, index) => {
+      const x = 60 + (index % 3) * 318
+      const y = 140 + Math.floor(index / 3) * 230
+      context.save()
+      context.translate(x + 140, y + 90)
+      context.rotate((index % 2 ? 1 : -1) * 0.035 * (1 + (index % 3)))
+      context.fillStyle = 'rgba(0, 0, 0, .25)'
+      context.fillRect(-134, -78, 280, 172)
+      context.fillStyle = colors[index]
+      context.fillRect(-140, -86, 280, 172)
+      context.fillStyle = '#c4572e'
+      context.beginPath(); context.arc(0, -70, 11, 0, Math.PI * 2); context.fill()
+      context.fillStyle = '#2b2118'
+      context.font = 'bold 30px "Chalkboard SE", "Comic Sans MS", sans-serif'
+      context.fillText(card, 0, -14, 250)
+      context.fillStyle = 'rgba(43, 33, 24, .45)'
+      for (let line = 0; line < 3; line += 1) context.fillRect(-110, 18 + line * 22, 220 - line * 40, 5)
+      context.restore()
+    })
+  })
+}
+
+function createLocalInterior(house) {
+  const scene = new THREE.Scene()
+  scene.background = new THREE.Color('#141518')
+  const rng = seededRandom(house.number * 9173)
+  const { stucco, ribbed } = getTextures()
+  const width = 7.4
+  const backZ = -6.6
+  const frontZ = 4.8
+  const depth = frontZ - backZ
+  const centerZ = (frontZ + backZ) / 2
+  const height = 3.2
+
+  const concrete = new THREE.MeshStandardMaterial({ map: stucco, color: '#8f8c86', roughness: 0.95 })
+  const blocks = new THREE.MeshStandardMaterial({
+    map: makeTexture(256, 256, (context) => {
+      context.fillStyle = '#9a9790'
+      context.fillRect(0, 0, 256, 256)
+      for (let row = 0; row < 8; row += 1) {
+        for (let column = -1; column < 3; column += 1) {
+          const light = 175 + Math.floor(Math.random() * 30)
+          context.fillStyle = `rgb(${light}, ${light - 3}, ${light - 8})`
+          context.fillRect(column * 128 + (row % 2 ? 64 : 0) + 3, row * 32 + 3, 122, 26)
+        }
+      }
+    }, true),
+    color: '#d8d4cc',
+    roughness: 0.95,
+  })
+  const metal = materials('#6e767c', { roughness: 0.45, metalness: 0.55 })
+  const metalDark = materials('#3d4246', { roughness: 0.5, metalness: 0.5 })
+  const cardboard = materials('#b68a55', { roughness: 0.95 })
+  const cardboardDark = materials('#9c7446', { roughness: 0.95 })
+  const wood = materials('#8a6446', { roughness: 0.7 })
+
+  // Coque : dalle béton (avec quelques taches), murs en parpaings, plafond, tuyaux.
+  const floor = new THREE.Mesh(scaledPlane(width, depth, 2.4), concrete)
+  floor.rotation.x = -Math.PI / 2
+  floor.position.set(0, 0, centerZ)
+  scene.add(floor)
+  for (let stain = 0; stain < 6; stain += 1) {
+    const mark = new THREE.Mesh(new THREE.CircleGeometry(0.3 + rng() * 0.5, 16), materials('#6f6c66', { transparent: true, opacity: 0.35, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }))
+    mark.rotation.x = -Math.PI / 2
+    mark.position.set((rng() - 0.5) * (width - 1.5), 0.003, backZ + 1 + rng() * (depth - 2))
+    mark.userData.noShadow = true
+    scene.add(mark)
+  }
+  addTexturedBox(scene, blocks, [0, height / 2, backZ - 0.1], [width + 0.4, height, 0.2], undefined, 2)
+  addTexturedBox(scene, blocks, [0, height / 2, frontZ + 0.1], [width + 0.4, height, 0.2], undefined, 2)
+  for (const side of [-1, 1]) addTexturedBox(scene, blocks, [side * (width / 2 + 0.1), height / 2, centerZ], [0.2, height, depth], undefined, 2)
+  addBox(scene, materials('#5f5d59', { roughness: 0.95 }), [0, height + 0.05, centerZ], [width + 0.4, 0.1, depth + 0.4])
+  for (const [x, radius, color] of [[-2.2, 0.08, '#8a8f93'], [-1.8, 0.05, '#b5553b'], [2.6, 0.1, '#7d8a74']]) {
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, depth, 10), materials(color, { roughness: 0.5, metalness: 0.4 }))
+    pipe.rotation.x = Math.PI / 2
+    pipe.position.set(x, height - 0.2, centerZ)
+    scene.add(pipe)
+  }
+  addBox(scene, metalDark, [0, height - 0.35, centerZ], [0.5, 0.3, depth], undefined)
+
+  // Le rideau métallique, vu de l'intérieur, sur le mur d'entrée.
+  addTexturedBox(scene, new THREE.MeshStandardMaterial({ map: ribbed, color: '#9da4a9', roughness: 0.5, metalness: 0.5 }), [-1.6, 1.15, frontZ - 0.04], [2.6, 2.3, 0.06], undefined, 1)
+  addBox(scene, metal, [-1.6, 2.4, frontZ - 0.1], [2.8, 0.25, 0.18])
+
+  // Étagères métalliques le long des murs, pleines de boîtes d'archives et de classeurs.
+  const labels = ['ARCHIVES', 'OUVRAGES', 'ŒUVRES', 'OUTILS', 'IA', 'DOSSIER', 'A → F', 'G → M', 'N → Z', 'NOTES', 'CROQUIS', '2026']
+  const labelMaterials = labels.map((text) => new THREE.MeshStandardMaterial({ map: boxLabelTexture(text), roughness: 0.9 }))
+  const binderColors = ['#c4572e', '#3f6670', '#f2c94c', '#4a7a55', '#7a6aa8', '#1f1b1d', '#d46a3a']
+  const addShelf = (x, z, rotationY, length) => {
+    const shelf = new THREE.Group()
+    shelf.position.set(x, 0, z)
+    shelf.rotation.y = rotationY
+    scene.add(shelf)
+    for (const end of [-1, 1]) {
+      for (const front of [-1, 1]) addBox(shelf, metalDark, [end * (length / 2), 1.2, front * 0.25], [0.05, 2.4, 0.05])
+    }
+    for (const y of [0.15, 0.75, 1.35, 1.95, 2.38]) addBox(shelf, metal, [0, y, 0], [length, 0.04, 0.55])
+    for (const y of [0.17, 0.77, 1.37, 1.97]) {
+      let cursor = -length / 2 + 0.08
+      while (cursor < length / 2 - 0.35) {
+        if (rng() < 0.55) {
+          const boxWidth = 0.38 + rng() * 0.08
+          const boxHeight = 0.3 + rng() * 0.08
+          const box = addBox(shelf, rng() < 0.5 ? cardboard : cardboardDark, [cursor + boxWidth / 2, y + boxHeight / 2, 0.02], [boxWidth, boxHeight, 0.42])
+          const label = new THREE.Mesh(new THREE.PlaneGeometry(boxWidth * 0.75, boxHeight * 0.32), labelMaterials[Math.floor(rng() * labelMaterials.length)])
+          label.position.set(0, 0.02, 0.215)
+          box.add(label)
+          cursor += boxWidth + 0.04
+        } else {
+          const count = 3 + Math.floor(rng() * 5)
+          for (let binder = 0; binder < count && cursor < length / 2 - 0.1; binder += 1) {
+            const tilt = binder === count - 1 && rng() < 0.4 ? 0.25 : 0
+            addBox(shelf, materials(binderColors[Math.floor(rng() * binderColors.length)], { roughness: 0.8 }), [cursor + 0.04, y + 0.17, 0.05], [0.07, 0.33, 0.3], [0, 0, tilt])
+            cursor += 0.08
+          }
+          cursor += 0.06
+        }
+      }
+    }
+  }
+  for (const z of [-4.6, -1.8, 1.0]) {
+    addShelf(-width / 2 + 0.35, z, Math.PI / 2, 2.4)
+    addShelf(width / 2 - 0.35, z, -Math.PI / 2, 2.4)
+  }
+  addShelf(-1.6, backZ + 0.35, 0, 2.6)
+
+  // Au fond : le tableau en liège des sources, et une armoire à dossiers.
+  // Le tableau est nettement décollé de son cadre (et du mur) : plus aucun scintillement.
+  addBox(scene, wood, [1.65, 1.65, backZ + 0.03], [2.72, 1.74, 0.05])
+  const corkTexture = corkBoardTexture()
+  corkTexture.anisotropy = 8
+  const board = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.62), new THREE.MeshStandardMaterial({ map: corkTexture, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }))
+  board.position.set(1.65, 1.65, backZ + 0.08)
+  board.userData.noShadow = true
+  scene.add(board)
+  addBox(scene, metal, [3.0, 0.7, backZ + 0.45], [0.55, 1.4, 0.65])
+  for (let drawer = 0; drawer < 4; drawer += 1) {
+    addBox(scene, metalDark, [3.0, 0.22 + drawer * 0.33, backZ + 0.79], [0.48, 0.28, 0.03])
+    addBox(scene, materials('#c9c4b8'), [3.0, 0.3 + drawer * 0.33, backZ + 0.82], [0.12, 0.03, 0.03])
+  }
+
+  // Une table pliante avec une lampe de bureau, des piles de BD ficelées et un carton ouvert.
+  addBox(scene, wood, [0.6, 0.78, -3.2], [1.8, 0.05, 0.85])
+  for (const [dx, dz] of [[-0.8, -0.35], [0.8, -0.35], [-0.8, 0.35], [0.8, 0.35]]) addBox(scene, metalDark, [0.6 + dx, 0.38, -3.2 + dz], [0.04, 0.76, 0.04])
+  const lampArm = addBox(scene, metalDark, [1.25, 1.05, -3.35], [0.04, 0.5, 0.04], [0, 0, -0.4])
+  lampArm.castShadow = false
+  const shade = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.18, 12, 1, true), materials('#2f5f73', { side: THREE.DoubleSide }))
+  shade.position.set(1.05, 1.3, -3.35)
+  shade.rotation.z = 0.6
+  scene.add(shade)
+  const deskLight = new THREE.PointLight('#ffd59a', 2.2, 4, 2)
+  deskLight.position.set(1.0, 1.15, -3.3)
+  scene.add(deskLight)
+  for (let stack = 0; stack < 3; stack += 1) {
+    for (let album = 0; album < 4 + stack; album += 1) {
+      addBox(scene, materials(comicColors[(album + stack * 3) % comicColors.length], { roughness: 0.8 }), [0.05 + stack * 0.42, 0.82 + album * 0.03, -3.1 + (album % 2) * 0.02], [0.3, 0.028, 0.4], [0, (album % 3) * 0.08, 0])
+    }
+  }
+  addBox(scene, cardboard, [-0.5, 0.25, -2.5], [0.6, 0.5, 0.5], [0, 0.3, 0])
+  addBox(scene, cardboardDark, [-0.62, 0.52, -2.66], [0.6, 0.02, 0.3], [0.9, 0.3, 0])
+  addBox(scene, materials('#f6efd9'), [-0.5, 0.48, -2.5], [0.45, 0.06, 0.35], [0, 0.3, 0])
+
+  // Panneau « réserve » au-dessus de l'entrée intérieure, façon plaque jaune.
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.71), new THREE.MeshStandardMaterial({ map: localPlateTexture(), roughness: 0.8 }))
+  plate.position.set(1.2, 2.6, frontZ - 0.02)
+  plate.rotation.y = Math.PI
+  scene.add(plate)
+
+  // Néons au plafond : lumière froide, l'un d'eux grésille.
+  scene.add(new THREE.HemisphereLight('#dfe6ec', '#4a4640', 0.9))
+  const tubes = []
+  for (const z of [-4.2, -0.8, 2.6]) {
+    const housing = addBox(scene, metalDark, [0, height - 0.08, z], [1.4, 0.06, 0.22])
+    housing.castShadow = false
+    const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.25, 10), new THREE.MeshStandardMaterial({ color: '#f4f8ff', emissive: '#eef4ff', emissiveIntensity: 2.2 }))
+    tube.rotation.z = Math.PI / 2
+    tube.position.set(0, height - 0.15, z)
+    tube.userData.noShadow = true
+    scene.add(tube)
+    const light = new THREE.PointLight('#eaf1ff', 5, 7, 2)
+    light.position.set(0, height - 0.3, z)
+    scene.add(light)
+    tubes.push({ tube, light })
+  }
+  const key = new THREE.DirectionalLight('#eef2f6', 0.8)
+  key.position.set(1, 6, 3)
+  key.target.position.set(0, 0, -2)
+  key.castShadow = true
+  key.shadow.mapSize.set(1024, 1024)
+  Object.assign(key.shadow.camera, { left: -6, right: 6, top: 7, bottom: -7, near: 0.5, far: 14 })
+  key.shadow.bias = -0.0005
+  scene.add(key, key.target)
+  scene.traverse((object) => {
+    if (!object.isMesh || object.userData.noShadow) return
+    object.receiveShadow = true
+    object.castShadow = true
+  })
+  mergeStaticMeshes(scene, { keep: tubes.map((item) => item.tube), mutable: tubes.map((item) => item.tube.material) })
+
+  const camera = new THREE.PerspectiveCamera(74, 1, 0.08, 160)
+  camera.rotation.order = 'YXZ'
+  camera.position.set(0, 1.66, 4.1)
+
+  const flicker = tubes[1]
+  const update = (time) => {
+    // Le néon du milieu grésille de temps en temps.
+    const off = Math.sin(time * 23) > 0.92 || (Math.sin(time * 0.7) > 0.96 && Math.sin(time * 41) > 0)
+    flicker.tube.material.emissiveIntensity = off ? 0.2 : 2.2
+    flicker.light.intensity = off ? 0.6 : 5
+  }
+  return { scene, camera, update, works: [] }
+}
+
 function createInterior(house, skyOverride) {
+  if (house.facade?.kind === 'local') return createLocalInterior(house)
   const scene = new THREE.Scene()
   scene.background = new THREE.Color('#1d1712')
   const room = house.room
@@ -3718,7 +4475,7 @@ function Book({ work, controlRef, large, onToggleLarge }) {
 // Tutoriel de première visite : une bulle avec une flèche montre chaque élément, étape par étape.
 const tutorials = {
   rue: [
-    { title: 'Bienvenue dans Créa’Story !', text: 'Voici comment visiter la ruelle. Ça ne prend que quelques secondes.' },
+    { title: 'Bienvenue dans Créa’Story !', text: 'Voici comment visiter le quartier. Ça ne prend que quelques secondes.' },
     { target: '.houses-toggle', title: 'Choisir une maison', text: 'Chaque maison est une partie de ma présentation. Clique ici : je t’emmène directement devant sa porte.' },
     { target: '.guide', title: 'Se promener', text: 'Tu peux aussi marcher librement : Z Q S D ou les flèches pour avancer, la souris pour regarder. Cette bulle te rappelle toujours quoi faire.' },
     { target: '.controls-toggle', title: 'Les commandes', text: 'Les touches et des flèches cliquables sont rangées dans ce bouton.' },
@@ -3732,7 +4489,7 @@ const tutorials = {
     { target: '.house-story', title: 'Le texte de la partie', text: 'Voici le texte de cette partie. Fais-le défiler pour tout lire.' },
     { target: '.house-actions .is-primary', title: 'Les œuvres', text: 'Quand tu as fini de lire, passe aux œuvres : chacune a sa fiche détaillée.' },
     { target: '.house-actions .is-explore', title: 'Explorer la pièce', text: 'Ferme le texte pour te promener dans la maison : les œuvres y sont exposées, clique dessus pour les découvrir.' },
-    { target: '.house-actions .is-exit, .story-mini-exit', title: 'Sortir', text: 'Ce bouton reste toujours visible pour retourner dans la ruelle (ou touche Échap).' },
+    { target: '.house-actions .is-exit, .story-mini-exit', title: 'Sortir', text: 'Ce bouton reste toujours visible pour retourner dans la rue (ou touche Échap).' },
   ],
   oeuvre: [
     { target: '.work-card-text', title: 'La fiche de l’œuvre', text: 'Un petit texte sur l’œuvre. Clique sur « En savoir plus » pour lire la suite.' },
@@ -3859,7 +4616,7 @@ function playDoorbell() {
 
 function App() {
   const canvasRef = useRef(null)
-  const playerRef = useRef({ x: 0, z: alleyStart, yaw: 0, pitch: 0 })
+  const playerRef = useRef({ x: startPoint.x, z: startPoint.z, yaw: 0, pitch: 0 })
   const keysRef = useRef(new Set())
   const targetRef = useRef(null)
   const fastWalkRef = useRef(false)
@@ -3902,9 +4659,6 @@ function App() {
   const autoOpenRef = useRef(null)
   const [bookLargeSrc, setBookLargeSrc] = useState(null)
   const [easyRead, setEasyRead] = useState(() => window.localStorage?.getItem('sunny-side-easy-read') === 'on')
-  const [weatherCycle, setWeatherCycle] = useState(() => window.localStorage?.getItem('sunny-side-weather-cycle') !== 'off')
-  const weatherCycleRef = useRef(weatherCycle)
-  const worldTimeRef = useRef(0)
   const [isWalking, setIsWalking] = useState(false)
   const [controlsVisible, setControlsVisible] = useState(() => Boolean(window.matchMedia?.('(pointer: coarse)').matches))
   // Les blocs des commandes se rangent un par un avant de disparaître (comme des cases de BD qu'on retire).
@@ -3936,7 +4690,26 @@ function App() {
   const [fade, setFade] = useState(false)
   const [sceneError, setSceneError] = useState('')
   const [audioError, setAudioError] = useState('')
-  const weatherRef = useRef(getWeather(0))
+  // Ambiance lumineuse choisie (soir, coucher de soleil, fin de journée), retenue d'une visite à l'autre.
+  const [lightMode, setLightMode] = useState(() => {
+    try {
+      const saved = window.localStorage?.getItem('creastory-lumiere')
+      return lightPresets[saved] ? saved : 'coucher'
+    } catch {
+      return 'coucher'
+    }
+  })
+  const lightModeRef = useRef(lightMode)
+  const chooseLight = (mode) => {
+    lightModeRef.current = mode
+    setLightMode(mode)
+    try {
+      window.localStorage?.setItem('creastory-lumiere', mode)
+    } catch {
+      // Stockage indisponible : le choix vaut pour la visite en cours.
+    }
+  }
+  const weatherRef = useRef(getWeather(lightMode))
   const [weatherInfo, setWeatherInfo] = useState(() => ({ phase: weatherRef.current.phase, label: weatherRef.current.label, icon: weatherRef.current.icon, clock: weatherRef.current.clock }))
 
   const enterHouse = useCallback((button) => {
@@ -3954,7 +4727,7 @@ function App() {
       toX: button.userData.approach.x,
       toZ: button.userData.approach.z,
       // Face à la porte : la caméra regarde vers (-sin yaw, -cos yaw).
-      toYaw: -button.userData.side * Math.PI / 2,
+      toYaw: button.userData.yaw,
       button,
       house,
       door: button.userData.door,
@@ -3983,16 +4756,6 @@ function App() {
     setEnteringTitle(house.name)
     setHouseListOpen(false)
     setWelcomeOpen(false)
-  }
-
-  const toggleWeatherCycle = () => {
-    weatherCycleRef.current = !weatherCycleRef.current
-    setWeatherCycle(weatherCycleRef.current)
-    try {
-      window.localStorage?.setItem('sunny-side-weather-cycle', weatherCycleRef.current ? 'on' : 'off')
-    } catch {
-      // Stockage indisponible (navigation privée) : le choix vaut pour la visite en cours.
-    }
   }
 
   const toggleFastWalk = () => {
@@ -4196,8 +4959,8 @@ function App() {
           const elapsed = clock.elapsedTime - transition.start
           if (!transition.moved && elapsed > 0.5) {
             // Dans la rue, face à la maison, à quelques pas de son allée.
-            const { approach, side } = transition.button.userData
-            Object.assign(player, { x: side * 1.2, z: approach.z, yaw: -side * Math.PI / 2, pitch: 0 })
+            const { streetSpot, yaw } = transition.button.userData
+            Object.assign(player, { x: streetSpot.x, z: streetSpot.z, yaw, pitch: 0 })
             transition.moved = true
           }
           if (elapsed > 1.15) {
@@ -4272,9 +5035,21 @@ function App() {
             move.normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), player.yaw)
             const speed = keys.has('shift') ? 8 : fastWalkRef.current ? 5.6 : 3.6
             const step = speed * delta
-            const limitX = insideRef.current ? 3.25 : Math.max(4.4, Math.abs(player.x))
-            const nextX = THREE.MathUtils.clamp(player.x + move.x * step, -limitX, limitX)
-            const nextZ = THREE.MathUtils.clamp(player.z + move.z * step, insideRef.current ? -5.8 : alleyEnd, insideRef.current ? 4.2 : alleyStart)
+            let nextX = player.x + move.x * step
+            let nextZ = player.z + move.z * step
+            if (insideRef.current) {
+              nextX = THREE.MathUtils.clamp(nextX, -3.25, 3.25)
+              nextZ = THREE.MathUtils.clamp(nextZ, -5.8, 4.2)
+            } else {
+              // Dehors, on reste sur les rues et le rond-point ; on glisse le long des bords.
+              const current = outsideStreets(player.x, player.z)
+              const allowed = (x, z) => outsideStreets(x, z) <= current + 0.0001
+              if (!allowed(nextX, nextZ)) {
+                if (allowed(nextX, player.z)) nextZ = player.z
+                else if (allowed(player.x, nextZ)) nextX = player.x
+                else { nextX = player.x; nextZ = player.z }
+              }
+            }
             travel = Math.hypot(nextX - player.x, nextZ - player.z)
             player.x = nextX
             player.z = nextZ
@@ -4284,7 +5059,7 @@ function App() {
             const dz = target.z - player.z
             const remaining = Math.hypot(dx, dz)
             if (remaining < 0.42) {
-              const targetYaw = -target.button.userData.side * Math.PI / 2
+              const targetYaw = target.button.userData.yaw
               const yawDelta = ((targetYaw - player.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI
               player.yaw += Math.sign(yawDelta) * Math.min(Math.abs(yawDelta), delta * 2.8)
               if (Math.abs(yawDelta) < 0.08) targetRef.current = null
@@ -4310,8 +5085,7 @@ function App() {
           }
         }
 
-        if (weatherCycleRef.current) worldTimeRef.current += delta
-        const weather = getWeather(worldTimeRef.current)
+        const weather = getWeather(lightModeRef.current)
         weatherRef.current = weather
         if (!insideRef.current) updateWorld(scene, player, delta, clock.elapsedTime, weather)
         if (insideRef.current && interior) interior.update(clock.elapsedTime)
@@ -4347,7 +5121,7 @@ function App() {
             ? previous
             : { phase: weather.phase, label: weather.label, icon: weather.icon, clock: weather.clock }))
           setIsWalking(travel > 0)
-          if (!insideRef.current && infoOpenRef.current) setDistance(Math.floor(alleyStart - player.z))
+          if (!insideRef.current && infoOpenRef.current) setDistance(Math.floor(Math.hypot(player.x - startPoint.x, player.z - startPoint.z)))
 
           let closest = null
           let closestDistance = 5.2
@@ -4466,6 +5240,9 @@ function App() {
   }
 
   const narration = {
+    'COUCHER DE SOLEIL': 'Le soleil se couche sur le quartier, les lampes s’allument…',
+    SOIR: 'Le soir tombe, les fenêtres brillent dans la rue.',
+    'FIN DE JOURNÉE': 'Une douce lumière de fin de journée sur le quartier.',
     SOLEIL: 'Le soleil réchauffe la ruelle.',
     'CIEL ÉTOILÉ': 'Les étoiles s’allument une à une…',
     'VENT & FEUILLES': 'Le vent fait danser les feuilles…',
@@ -4588,20 +5365,24 @@ function App() {
             {infoOpen && (
               <div className="round-drop" id="hud-info" role="group" aria-label="Heure, météo et parcours">
                 <div className="round-drop-time">
-                  <b>{weatherInfo.clock}{!weatherCycle && <small> ❚❚</small>}</b>
+                  <b>{weatherInfo.clock}</b>
                   <span>{weatherInfo.phase.charAt(0) + weatherInfo.phase.slice(1).toLowerCase()} · {weatherInfo.label.toLowerCase()}</span>
                 </div>
                 <p className="round-drop-text" aria-live="polite">{narration}</p>
-                <button
-                  className={`weather-toggle ${weatherCycle ? 'is-on' : ''}`}
-                  onClick={toggleWeatherCycle}
-                  aria-pressed={weatherCycle}
-                  title={weatherCycle ? 'Figer la météo et l’heure' : 'Relancer le cycle jour, nuit et météo'}
-                >
-                  <span className="weather-icon" aria-hidden="true">{weatherCycle ? '⟳' : '❚❚'}</span>
-                  <span className="weather-label">{weatherCycle ? 'MÉTÉO QUI CHANGE' : 'MÉTÉO FIGÉE'}</span>
-                </button>
-                {!currentHouse && <p className="round-drop-distance">Rue parcourue <b>{String(Math.max(distance, 0)).padStart(2, '0')} m</b></p>}
+                <div className="light-modes" role="radiogroup" aria-label="Lumière du quartier">
+                  {lightModes.map((mode) => (
+                    <button
+                      key={mode.id}
+                      role="radio"
+                      aria-checked={lightMode === mode.id}
+                      className={`light-mode ${lightMode === mode.id ? 'is-on' : ''}`}
+                      onClick={() => chooseLight(mode.id)}
+                    >
+                      <strong>{mode.label}</strong><small>{mode.hint}</small>
+                    </button>
+                  ))}
+                </div>
+                {!currentHouse && <p className="round-drop-distance">Distance parcourue <b>{String(Math.max(distance, 0)).padStart(2, '0')} m</b></p>}
               </div>
             )}
           </div>
@@ -4632,7 +5413,7 @@ function App() {
             <p className="intro-subtitle">La bande dessinée à l’ère du numérique</p>
             <div className="intro-about">
               <p>Bienvenue dans mon <strong>web-documentaire</strong> : un site qu’on explore pour découvrir mes recherches de projet de fin d’études.</p>
-              <p>Il prend la forme d’une petite rue. <mark>Chaque maison est une partie de mes recherches</mark> : on y entre, on lit, puis on découvre les œuvres qui m’ont aidée.</p>
+              <p>Il prend la forme d’un petit quartier : un rond-point et trois rues, une par grand thème. <mark>Chaque maison est une partie de mes recherches</mark> : on y entre, on lit, puis on découvre les œuvres qui m’ont aidée.</p>
             </div>
             <button className="intro-start" onClick={closeIntro} autoFocus>
               ENTRER DANS LA RUELLE <strong aria-hidden="true">➜</strong>
@@ -4669,12 +5450,17 @@ function App() {
           </div>
           <p className="picker-intro">Choisis une maison et je t’y emmène en quelques secondes.</p>
           <div className="house-picker-list">
-            {houses.map((house) => (
-              <button key={house.id} onClick={() => goToHouse(house)}>
-                <span className="picker-number">{String(house.number).padStart(2, '0')}</span>
-                <span className="picker-copy"><strong>{house.shortName}</strong><small>{house.name === house.shortName ? house.title : `${house.title} · ${house.name}`}</small></span>
-                <span className="picker-arrow" aria-hidden="true">➜</span>
-              </button>
+            {streets.map((street, streetIndex) => (
+              <div key={street.id} className="picker-street" role="group" aria-label={`${street.name} : ${street.theme}`}>
+                <p className={`picker-street-name is-street-${streetIndex}`}><strong>{street.name}</strong><small>{street.theme}</small></p>
+                {houses.filter((house) => house.street === streetIndex).map((house) => (
+                  <button key={house.id} onClick={() => goToHouse(house)}>
+                    <span className="picker-number">{String(house.number).padStart(2, '0')}</span>
+                    <span className="picker-copy"><strong>{house.shortName}</strong><small>{house.name === house.shortName ? house.title : `${house.title} · ${house.name}`}</small></span>
+                    <span className="picker-arrow" aria-hidden="true">➜</span>
+                  </button>
+                ))}
+              </div>
             ))}
           </div>
           <p className="picker-footnote">Tu arrives directement devant la porte, puis tu entres dans la maison.</p>
@@ -4884,7 +5670,7 @@ function App() {
             <span className="hint-row"><kbd className="wide">SOURIS</kbd><span>glisser pour regarder</span></span>
           </div>
           <div className="touch-controls">
-            <div className="direction-pad" role="group" aria-label="Se positionner dans la ruelle">
+            <div className="direction-pad" role="group" aria-label="Se déplacer dans le quartier">
               <span />
               <button onPointerDown={controlDown('arrowup')} onPointerUp={controlUp('arrowup')} onPointerCancel={controlUp('arrowup')} aria-label="Avancer">↑</button>
               <span />
@@ -4931,6 +5717,8 @@ function App() {
       </footer>
 
       {activeTutorial && <Tutorial key={activeTutorial} kind={activeTutorial} onDone={finishTutorial} controlRef={tutorialRef} />}
+      {/* Mention discrète, toujours visible : les visuels du site ont été réalisés avec l'aide de l'IA. */}
+      <p className="ai-credit">Visuels assistés par IA</p>
     </main>
   )
 }

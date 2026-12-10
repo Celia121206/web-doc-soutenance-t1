@@ -8,27 +8,37 @@ const roomStyles = [
   { room: 'L’atelier d’écriture', wall: '#dce4d8', floor: '#74573e', accent: '#82996d', furniture: '#4b5c50', decor: 'ecriture' },
   { room: 'L’atelier de dessin', wall: '#e1dfd5', floor: '#91694f', accent: '#d19a4e', furniture: '#426d79', decor: 'dessin' },
   { room: 'La véranda fleurie', wall: '#e1e7cf', floor: '#a57b53', accent: '#79975b', furniture: '#4e7160', decor: 'veranda' },
-  { room: 'L’atelier de céramique', wall: '#ead7bb', floor: '#956346', accent: '#c66a42', furniture: '#376d66', decor: 'atelier' },
   { room: 'La cuisine bleue', wall: '#d8e6de', floor: '#a27152', accent: '#5c9a9b', furniture: '#355e68', decor: 'cuisine' },
   { room: 'La maison des plantes', wall: '#dce4cf', floor: '#936a49', accent: '#739253', furniture: '#4d6846', decor: 'plantes' },
   { room: 'La petite bibliothèque', wall: '#dce0ca', floor: '#75563f', accent: '#c18b3f', furniture: '#4c5d4c', decor: 'bibliotheque' },
 ]
 
+// Toutes les maisons ont le même bardage (même texture, des couleurs douces),
+// mais chacune a sa propre architecture, sans en faire trop : toit, étages, aile, garage…
+// La maison des Sources n'est pas une maison : c'est un local (kind: 'local').
 const facades = [
-  { wallColor: '#d8c7a8', trimColor: '#f3eee4', doorColor: '#3f6670', roofColor: '#6a4a3c', roof: 'flat', floors: 1, shape: 'awning' },
-  { wallColor: '#a9b5ae', trimColor: '#f1ece2', doorColor: '#9a5a2c', roofColor: '#3f4a4f', roof: 'gable', floors: 2, shape: 'bay' },
-  { wallColor: '#e8e1d3', trimColor: '#f6f2ea', doorColor: '#4a5a3c', roofColor: '#4e7884', roof: 'hip', floors: 1, shape: 'porch' },
-  { wallColor: '#c7b49b', trimColor: '#f1ece2', doorColor: '#3f6670', roofColor: '#56705f', roof: 'flat', floors: 2, shape: 'balcony' },
-  { wallColor: '#9fb0b3', trimColor: '#f1ece2', doorColor: '#8a4a2a', roofColor: '#5d4a40', roof: 'gable', floors: 1, shape: 'awning' },
-  { wallColor: '#c9c3a2', trimColor: '#f3eee4', doorColor: '#7c3326', roofColor: '#4a5d66', roof: 'gable', floors: 2, shape: 'bay' },
-  { wallColor: '#e4dac6', trimColor: '#f6f2ea', doorColor: '#4a5a3c', roofColor: '#6a4a3c', roof: 'hip', floors: 1, shape: 'porch' },
-  { wallColor: '#b9c4bf', trimColor: '#f1ece2', doorColor: '#9a5a2c', roofColor: '#3f4a4f', roof: 'gable', floors: 2, shape: 'balcony' },
-  { wallColor: '#d8c7a8', trimColor: '#f1ece2', doorColor: '#3f6670', roofColor: '#4e7884', roof: 'flat', floors: 1, shape: 'awning' },
-  { wallColor: '#a9b5ae', trimColor: '#f3eee4', doorColor: '#8a4a2a', roofColor: '#5d6b73', roof: 'gable', floors: 2, shape: 'bay' },
-  { wallColor: '#e8e1d3', trimColor: '#f1ece2', doorColor: '#7c3326', roofColor: '#56705f', roof: 'hip', floors: 1, shape: 'porch' },
-  { wallColor: '#c7b49b', trimColor: '#f6f2ea', doorColor: '#3f6670', roofColor: '#4a5d66', roof: 'gable', floors: 2, shape: 'balcony' },
-  { wallColor: '#9fb0b3', trimColor: '#f1ece2', doorColor: '#9a5a2c', roofColor: '#6a4a3c', roof: 'flat', floors: 1, shape: 'awning' },
-  { wallColor: '#c9c3a2', trimColor: '#f1ece2', doorColor: '#4a5a3c', roofColor: '#4e7884', roof: 'gable', floors: 2, shape: 'bay' },
+  // 1 · Le langage BD : maison basse, toit à deux pans, garage.
+  { wallColor: '#d8c7a8', trimColor: '#f3eee4', doorColor: '#3f6670', roofColor: '#6a4a3c', roof: 'gable', storeys: 1, shape: 'awning' },
+  // 2 · L'histoire de la BD : grande maison à étage, toit pentu, fenêtre en avancée.
+  { wallColor: '#a9b5ae', trimColor: '#f1ece2', doorColor: '#9a5a2c', roofColor: '#3f4a4f', roof: 'steep', storeys: 2, shape: 'bay' },
+  // 3 · La BD sur écran : cube moderne à étage, toit plat.
+  { wallColor: '#e8e1d3', trimColor: '#f6f2ea', doorColor: '#4a5a3c', roofColor: '#4e5258', roof: 'flat', storeys: 2, shape: 'porch' },
+  // 4 · L'interactivité : plain-pied avec grenier (lucarne), garage.
+  { wallColor: '#c7b49b', trimColor: '#f1ece2', doorColor: '#3f6670', roofColor: '#56705f', roof: 'gable', floors: 2, storeys: 1, shape: 'balcony' },
+  // 5 · Les avatars : maison avec grenier (lucarne) et une aile en L.
+  { wallColor: '#9fb0b3', trimColor: '#f1ece2', doorColor: '#8a4a2a', roofColor: '#5d4a40', roof: 'gable', floors: 2, storeys: 1, shape: 'bay', wing: true },
+  // 6 · Les questionnaires : maison à étage, toit à deux pans, avec une aile.
+  { wallColor: '#c9c3a2', trimColor: '#f3eee4', doorColor: '#7c3326', roofColor: '#4a5d66', roof: 'gable', storeys: 2, shape: 'porch', wing: true },
+  // 7 · Outils et IA : plain-pied moderne, toit plat, garage.
+  { wallColor: '#e4dac6', trimColor: '#f6f2ea', doorColor: '#4a5a3c', roofColor: '#4e5258', roof: 'flat', storeys: 1, shape: 'awning' },
+  // 8 · Une deuxième idée et les dessinateurs : maison simple avec grenier (lucarne) et une aile.
+  { wallColor: '#b9c4bf', trimColor: '#f1ece2', doorColor: '#9a5a2c', roofColor: '#3f4a4f', roof: 'gable', floors: 2, storeys: 1, shape: 'porch', wing: true },
+  // 9 · La cible : plain-pied, toit à deux pans, fenêtre en avancée, petite clôture.
+  { wallColor: '#a9b5ae', trimColor: '#f3eee4', doorColor: '#8a4a2a', roofColor: '#5d6b73', roof: 'gable', storeys: 1, shape: 'bay', fence: true },
+  // 10 · La conclusion : maison à étage, toit à deux pans, garage.
+  { wallColor: '#e8e1d3', trimColor: '#f1ece2', doorColor: '#7c3326', roofColor: '#56705f', roof: 'gable', storeys: 2, shape: 'balcony' },
+  // 11 · Sources : un simple local technique.
+  { kind: 'local', wallColor: '#b8b3a9', trimColor: '#3b3d41', doorColor: '#5f6b73', roofColor: '#34363a' },
 ]
 
 // Contenus des maisons : l'essentiel de chaque partie du dossier, pour une présentation orale.
@@ -48,6 +58,7 @@ const imageLinks = {
   '16personalities': 'https://www.16personalities.com/fr',
   interacty: 'https://interacty.me',
   bdnf: 'https://bdnf.bnf.fr',
+  bayeux: 'https://www.bayeuxmuseum.com',
   openart: 'https://openart.ai',
   llamagen: 'https://llamagen.ai',
   graphiste: 'https://www.graphiste.com',
@@ -427,6 +438,45 @@ const workDetails = {  'art-invisible': {
       { term: 'Pour mon projet', text: 'Un lien direct avec le monde de la BD à Angoulême.' },
     ],
   },
+  bayeux: {
+    title: 'La tapisserie de Bayeux',
+    meta: 'XIe siècle · Bayeux, Normandie',
+    about: 'Une longue bande brodée qui raconte, scène après scène, la conquête de l’Angleterre par Guillaume le Conquérant en 1066. Ce n’est pas encore une BD, mais le principe est déjà là : une suite d’images qu’on lit dans l’ordre.',
+    points: [
+      { term: 'Près de 70 mètres', text: 'Pour à peine 50 cm de haut : on la lit en marchant, comme on fait défiler un webtoon.' },
+      { term: 'Une broderie', text: 'Malgré son nom, ce n’est pas une tapisserie tissée : les images sont brodées à la laine sur une toile de lin.' },
+      { term: 'Du texte avec l’image', text: 'De courtes phrases en latin, brodées au-dessus des scènes, disent qui fait quoi.' },
+    ],
+  },
+  'yellow-kid': {
+    title: 'The Yellow Kid',
+    meta: 'Richard F. Outcault · New York World · 1895',
+    about: 'Un petit garçon des rues de New York, habillé d’une grande chemise jaune, publié dans les journaux du dimanche. C’est l’un des premiers personnages de BD à avoir un vrai succès.',
+    points: [
+      { term: '1895', text: 'Il paraît dans la presse américaine, en couleur, pour attirer les lecteurs.' },
+      { term: 'Les bulles', text: 'Il fait partie des séries qui popularisent les bulles ; au début, ses paroles étaient même écrites sur sa chemise.' },
+      { term: 'Pour mon sujet', text: 'Grâce aux journaux, la BD devient un divertissement pour tout le monde.' },
+    ],
+  },
+  fenouillard: {
+    title: 'La Famille Fenouillard',
+    meta: 'Christophe · Le Petit Français illustré · 1889',
+    about: 'Une famille de Français moyens qui part faire le tour du monde, avec plein de gaffes. Christophe, de son vrai nom Georges Colomb, est l’un des pionniers de la BD en France.',
+    points: [
+      { term: '1889', text: 'L’histoire paraît en épisodes dans un journal pour la jeunesse.' },
+      { term: 'Le texte sous l’image', text: 'Comme chez Töpffer, il n’y a pas encore de bulles : le récit est écrit sous chaque dessin.' },
+      { term: 'Ensuite', text: 'En 1925, Alain Saint-Ogan impose les bulles en France avec Zig et Puce.' },
+    ],
+  },
+  testlibrary: {
+    title: 'TestLibrary',
+    meta: 'Plateforme de tests et de questionnaires en ligne',
+    about: 'Une plateforme qui rassemble beaucoup de tests et de questionnaires : personnalité, connaissances, préférences… On y voit une grande variété de questions et de façons de présenter un résultat.',
+    points: [
+      { term: 'Ce qui marche', text: 'Des formats de questions variés : choix multiples, échelles, questions ouvertes.' },
+      { term: 'Ce qui frustre', text: 'Certains tests font payer pour voir le résultat complet : c’est à éviter dans mon projet.' },
+    ],
+  },
 }
 
 // Pages intérieures des ouvrages : il suffit de déposer les images (01.jpg, 02.jpg…)
@@ -468,14 +518,18 @@ const houseContents = {
     title: 'Histoire de la BD et auteurs étudiés',
     blocks: [
       { type: 'heading', text: 'Depuis quand la BD existe-t-elle ?' },
-      { type: 'text', text: 'Raconter avec une suite d’images, c’est très ancien : les fresques égyptiennes, puis la tapisserie de Bayeux au XIe siècle, presque 70 mètres d’histoire, scène après scène.' },
-      { type: 'text', text: 'La BD moderne naît vers 1830 à Genève, avec **Rodolphe Töpffer**. Puis les journaux la font connaître : The Yellow Kid aux États-Unis (1895), La Famille Fenouillard (1889) puis Zig et Puce (1925) en France.' },
-      { type: 'text', text: 'Au XXe siècle, trois grandes écoles : la BD franco-belge, les comics américains et le manga.' },
-      { type: 'definition', term: 'Le neuvième art', text: 'Le surnom de la BD, proposé par Claude Beylie en 1964, en clin d’œil au cinéma, le septième art.' },
+      { type: 'text', text: 'Raconter une histoire avec une suite d’images, c’est bien plus ancien qu’on ne le pense : les **fresques de l’Égypte antique**, puis la **tapisserie de Bayeux** au XIe siècle, près de 70 mètres d’images à lire dans l’ordre.' },
+      { type: 'text', text: 'La BD moderne naît vers 1830 à Genève, avec **Rodolphe Töpffer** : une suite de dessins et un texte en dessous, qu’on lit déjà case après case.' },
+      { type: 'text', text: 'Puis les journaux la font connaître : **The Yellow Kid** d’Outcault (1895) popularise les bulles aux États-Unis. En France, **La Famille Fenouillard** de Christophe (1889) garde le texte sous l’image, puis Alain Saint-Ogan impose les bulles avec **Zig et Puce** (1925).' },
+      { type: 'text', text: 'Au XXe siècle, trois grandes écoles, chacune avec ses codes : la **BD franco-belge** (Hergé), les **comics** américains et le **manga** japonais (Tezuka).' },
+      { type: 'definition', term: 'Le neuvième art', text: 'Le surnom de la BD, proposé par le critique Claude Beylie en 1964, en référence au cinéma, le septième art.' },
       { type: 'heading', text: 'Les auteurs que j’ai étudiés' },
       { type: 'text', text: 'Töpffer, Hergé, Tezuka (Astro Boy), Moebius et Art Spiegelman. Chacun a fait avancer la façon de raconter en images, avec les outils de son époque.' },
       { type: 'question', title: 'Mon constat', text: 'Le numérique, c’est simplement l’étape d’après.' },
+      img('06', 'bayeux', 'La tapisserie de Bayeux', 'XIe siècle'),
       img('06', 'topffer', 'Planche de Rodolphe Töpffer'),
+      img('06', 'yellow-kid', 'The Yellow Kid, Richard F. Outcault', '1895'),
+      img('06', 'fenouillard', 'La Famille Fenouillard, Christophe', '1889'),
       img('06', 'tintin', 'Les Aventures de Tintin, Hergé'),
       img('06', 'maus', 'Maus, Art Spiegelman'),
     ],
@@ -531,11 +585,12 @@ const houseContents = {
     blocks: [
       { type: 'text', text: 'L’avatar montre l’apparence. Le questionnaire, lui, récolte ce qu’on ne voit pas : les goûts, les souvenirs, la façon de réagir.' },
       { type: 'heading', text: 'Un peu d’histoire' },
-      { type: 'text', text: 'En 1873, **Francis Galton** envoie un questionnaire à près de 190 scientifiques, dont Darwin. En 1917, **Robert Woodworth** crée le premier test de personnalité, pour les soldats. Et en 1932, **Rensis Likert** invente l’échelle « pas du tout d’accord / tout à fait d’accord », qu’on retrouve encore partout.' },
-      { type: 'definition', term: 'Le questionnaire de Proust', text: 'Vers 1886, Marcel Proust, ado, remplit l’album de confidences d’une amie : sa couleur préférée, son rêve de bonheur… Ici, les questions ne servent pas à classer, mais à faire un portrait. C’est ce que je voudrais faire en BD.' },
-      { type: 'text', text: 'Sur **16Personalities**, **TestLibrary** et **Interacty**, j’ai retenu des questions courtes, une progression visible, et un résultat où l’on se reconnaît. Par contre, faire payer pour voir son résultat, c’est frustrant : à éviter.' },
-      { type: 'question', title: 'Dans mon projet', text: 'Les réponses serviraient à nourrir l’histoire (un lieu, un souvenir, un ton), pas à classer les gens. Je dois dire à quoi elles servent, et chacun reste libre de ne pas répondre.' },
+      { type: 'text', text: 'Le questionnaire devient un outil de recherche à la fin du XIXe siècle : en 1873, **Francis Galton** en envoie un à près de 190 scientifiques, dont Darwin. En 1932, **Rensis Likert** invente l’échelle « pas du tout d’accord / tout à fait d’accord », qu’on retrouve encore partout.' },
+      { type: 'definition', term: 'Le questionnaire de Proust', text: 'Vers 1886, Marcel Proust, adolescent, remplit l’album de confidences d’une amie : sa couleur préférée, son rêve de bonheur… Ici, les questions ne servent pas à classer, mais à faire un portrait. C’est ce que je voudrais faire en BD.' },
+      { type: 'text', text: '**16Personalities** : des questions courtes, une progression visible, et un profil illustré où l’on se reconnaît. **TestLibrary** rassemble beaucoup de tests, mais certains font payer pour voir le résultat : à éviter. **Interacty** permet de créer ses propres quiz : avec des images et des animations, le questionnaire devient presque un jeu.' },
+      { type: 'question', title: 'Ce que ça peut apporter à une BD', text: 'Les réponses serviraient à nourrir l’histoire (un lieu, un souvenir, un ton), pas à classer les gens. Il faut dire à quoi elles servent, et chacun reste libre de ne pas répondre.' },
       img('12', '16personalities', 'Questionnaire 16Personalities', '16personalities.com'),
+      img('12', 'testlibrary', 'Questionnaire TestLibrary'),
       img('12', 'interacty', 'Le site Interacty', 'interacty.me'),
     ],
   },
@@ -544,14 +599,14 @@ const houseContents = {
     chapter: 'Partie 7',
     title: 'Les outils de création et l’IA',
     blocks: [
-      { type: 'text', text: 'Aujourd’hui, on peut faire une BD sans savoir dessiner. Il y a deux familles : les outils où l’on assemble des éléments déjà prêts, comme **BDnF**, et ceux qui génèrent des images avec l’IA, comme **OpenArt** ou **LlamaGen**.' },
+      { type: 'text', text: 'Aujourd’hui, on peut faire une BD sans savoir dessiner. J’ai trouvé deux familles d’outils : ceux où l’on assemble des éléments déjà prêts, comme **BDnF**, et ceux qui génèrent des images avec l’IA, comme **OpenArt** ou **LlamaGen**.' },
       { type: 'heading', text: 'D’où vient l’IA ?' },
       { type: 'text', text: 'L’idée date de 1950, avec **Alan Turing** qui se demande si une machine peut penser. Le mot « intelligence artificielle » naît en 1956, à Dartmouth. Mais c’est depuis 2021-2022, avec DALL-E, Midjourney ou Stable Diffusion, que tout le monde peut créer une image en tapant une phrase.' },
-      { type: 'definition', term: 'Prompt', text: 'La phrase qu’on écrit pour demander une image à une IA. L’IA ne comprend pas vraiment : elle fabrique une image qui ressemble à ce qu’elle a déjà vu (5,85 milliards d’images pour LAION-5B).' },
+      { type: 'definition', term: 'Prompt', text: 'La phrase qu’on écrit pour demander une image à une IA. L’IA ne comprend pas vraiment : elle fabrique une image qui ressemble à ce qu’elle a déjà vu, à partir de milliards d’images faites par des humains.' },
       { type: 'heading', text: 'Ce que l’IA ne fait pas sans l’humain' },
       { type: 'text', text: 'Il faut des artistes pour les images d’entraînement, quelqu’un pour avoir l’idée et choisir, puis quelqu’un pour corriger et donner du sens. Pour **Zarya of the Dawn**, une BD faite avec Midjourney, les États-Unis n’ont protégé en 2023 que le texte et la mise en page : pas les images de l’IA.' },
       { type: 'text', text: 'Et il reste les questions des droits des artistes, de leur place, et du personnage qui change d’une case à l’autre.' },
-      { type: 'question', title: 'Ma position', text: 'L’IA peut être un outil, pas un remplaçant. C’est l’humain qui apporte l’idée, l’histoire et l’émotion.' },
+      { type: 'question', title: 'Ma position', text: 'Il ne faut pas présenter l’IA comme un remplacement des illustrateurs, mais comme un outil éventuel, à utiliser avec réflexion et transparence. Dans mon projet, la création humaine doit rester au centre.' },
       img('13', 'bdnf', 'Interface de BDnF', 'bdnf.bnf.fr'),
       img('13', 'openart', 'Une interface BD créée avec OpenArt', 'openart.ai'),
       img('13', 'llamagen', 'LlamaGen AI', 'llamagen.ai'),
@@ -562,28 +617,17 @@ const houseContents = {
     chapter: 'Partie 8',
     title: 'Une deuxième idée : faire appel à des dessinateurs',
     blocks: [
-      { type: 'text', text: 'Au départ, je voulais que l’IA dessine les BD à partir des réponses de l’utilisateur.' },
+      { type: 'text', text: 'Au fil de mes recherches sur l’IA et la génération d’images, je me suis dit qu’il valait peut-être mieux faire appel à quelqu’un pour dessiner les BD.' },
       { type: 'heading', text: 'Pourquoi j’ai changé d’angle' },
-      { type: 'text', text: 'Les images d’IA se ressemblent, le style change d’une case à l’autre, et le personnage ne reste pas le même. Il y a aussi la question des droits. Et en lisant Eisner, McCloud ou Spiegelman, j’ai compris que la force d’une BD, c’est la main de la personne qui dessine.' },
-      { type: 'heading', text: 'Ma deuxième idée' },
-      { type: 'text', text: 'La personne raconte son histoire et crée son avatar, puis c’est un vrai dessinateur qui met tout ça en images. Ça fait travailler des artistes au lieu de les remplacer.' },
-      { type: 'heading', text: 'Un peu d’histoire : raconter à deux' },
-      { type: 'text', text: 'Au début, l’auteur fait tout seul : vers 1830, **Töpffer** écrit et dessine ses histoires. Puis, avec les journaux de BD (**Spirou** en 1938, **Tintin** en 1946, **Pilote** en 1959), le travail se partage : l’un écrit, l’autre dessine. Le duo le plus célèbre, c’est **Goscinny et Uderzo**, qui créent Astérix en 1959.' },
-      { type: 'text', text: 'On dessine aussi à plusieurs : dès 1936, le studio de **Will Eisner** fabrique des BD à la commande pour les éditeurs américains, et en 1950 Hergé crée les **Studios Hergé**, avec des assistants pour les décors et les couleurs.' },
-      { type: 'definition', term: 'Scénariste et dessinateur', text: 'Le scénariste écrit l’histoire et la découpe en cases ; le dessinateur la met en images. Dans mon idée, c’est la personne elle-même qui joue le rôle du scénariste, avec ses souvenirs.' },
-      { type: 'question', title: 'En résumé', text: 'Idée 1 : l’IA dessine la BD. Idée 2 : un dessinateur la dessine, et l’IA aide seulement (brouillon, aperçu). Les deux pistes restent ouvertes.' },
-    ],
-  },
-  9: {
-    short: 'Les dessinateurs',
-    chapter: 'Partie 9',
-    title: 'Trouver des dessinateurs',
-    blocks: [
-      { type: 'text', text: 'Je ne suis pas dessinatrice. Alors j’ai cherché avec qui je pourrais travailler, et combien ça coûte.' },
+      { type: 'text', text: 'Les images faites par IA se ressemblent souvent, le style change d’une case à l’autre, et c’est compliqué de garder le même personnage sur toute une histoire. Il y a aussi la question des droits, puisque ces outils sont entraînés sur le travail de vrais artistes. Et en étudiant Eisner, McCloud ou Spiegelman, j’ai compris que la force d’une BD, c’est la main et le regard de la personne qui dessine.' },
+      { type: 'heading', text: 'Faire appel à des dessinateurs' },
+      { type: 'text', text: 'La personne raconte son histoire, répond aux questions et crée son avatar, puis c’est un vrai dessinateur qui met tout ça en images. Le récit reste personnalisé, mais avec une vraie touche humaine. Et ça fait travailler des artistes au lieu de les remplacer, notamment des jeunes auteurs qui cherchent des projets pour se lancer.' },
+      { type: 'question', title: 'En résumé', text: 'Première idée : l’IA dessine la BD à partir des réponses. Deuxième idée : un vrai dessinateur réalise la BD, et l’IA sert seulement d’aide (brouillon, aperçu du rendu).' },
+      { type: 'heading', text: 'Trouver des dessinateurs' },
+      { type: 'text', text: 'Je ne suis pas dessinatrice, alors j’ai cherché avec qui travailler. En BD, c’est d’ailleurs courant que l’un raconte et qu’un autre dessine : Astérix, c’est **Goscinny** au scénario et **Uderzo** au dessin.' },
       { type: 'list', items: [
-        '**Les plateformes** : sur Graphiste.com, une planche sur mesure coûte souvent entre 300 et 1 000 €. Sur Malt, un dessinateur BD demande autour de 350 € la journée.',
-        '**Les écoles** : des étudiants de Pivaut, d’Émile Cohl ou de l’EESI à Angoulême cherchent des projets pour leur portfolio.',
-        '**Les réseaux** : l’adaBD, la Cité de la BD d’Angoulême, les festivals, et Instagram ou ArtStation pour voir les styles.',
+        '**Les plateformes de freelances** : sur Graphiste.com, on dépose une annonce gratuitement et les dessinateurs répondent ; une planche sur mesure coûte souvent entre 300 et 1 000 €. Sur Malt, un dessinateur BD demande autour de 350 € la journée.',
+        '**Les écoles et les réseaux** : des étudiants d’écoles de BD (Pivaut, Émile Cohl, EESI) cherchent des projets pour leur portfolio. On peut aussi repérer des auteurs via l’adaBD, les festivals comme Angoulême, ou Instagram.',
       ] },
       { type: 'question', title: 'Ce que j’en retiens', text: 'Faire dessiner chaque BD à la main coûterait trop cher. Mais un dessinateur pourrait créer le style, les personnages de base et quelques planches modèles.' },
       img('14', 'graphiste', 'Graphiste.com', 'graphiste.com'),
@@ -594,9 +638,9 @@ const houseContents = {
       img('14', 'eesi', 'L’EESI, Angoulême', 'eesi.eu'),
     ],
   },
-  10: {
+  9: {
     short: 'La cible',
-    chapter: 'Partie 10',
+    chapter: 'Partie 9',
     title: 'À qui s’adresse le projet',
     blocks: [
       { type: 'text', text: 'Je vise des personnes qui aiment la **BD**, le **webtoon**, la **personnalisation** et le **numérique** : celles qui lisent sur leur téléphone, jouent aux jeux vidéo ou se sont déjà créé un avatar.' },
@@ -610,9 +654,9 @@ const houseContents = {
       { type: 'question', title: 'À vérifier', text: 'C’est encore une hypothèse. Je vais la tester avec un questionnaire et des entretiens.' },
     ],
   },
-  11: {
+  10: {
     short: 'Conclusion',
-    chapter: 'Partie 11',
+    chapter: 'Partie 10',
     title: 'Conclusion et problématique',
     blocks: [
       { type: 'text', text: 'Ces recherches m’ont appris à **comprendre comment marche une BD** : la gouttière, les cases qui se répondent, le lecteur qui imagine ce qui se passe entre deux images.' },
@@ -624,7 +668,7 @@ const houseContents = {
       { type: 'text', text: '**Merci de votre attention !**' },
     ],
   },
-  12: {
+  11: {
     short: 'Sources',
     chapter: 'Annexe',
     title: 'Sources',
@@ -678,8 +722,18 @@ const houseContents = {
   },
 }
 
+// Le quartier : un rond-point, et une rue par grand thème. Les maisons d'une même rue parlent du même sujet.
+export const streets = [
+  { id: 'bulles', name: 'Rue des Bulles', theme: 'Comprendre la BD', from: 1, to: 4 },
+  { id: 'avatars', name: 'Allée des Avatars', theme: 'La personnalisation', from: 5, to: 7 },
+  { id: 'projet', name: 'Avenue du Projet', theme: 'Mon projet', from: 8, to: 11 },
+]
+
 export const houses = roomStyles.map((room, index) => {
   const facade = facades[index]
+  const street = streets.findIndex((candidate) => index + 1 >= candidate.from && index + 1 <= candidate.to)
+  // Place dans sa rue : 1re maison à gauche, 2e en face, puis on avance.
+  const slot = index + 1 - streets[street].from
   return {
     id: `maison-${String(index + 1).padStart(2, '0')}`,
     number: index + 1,
@@ -690,8 +744,9 @@ export const houses = roomStyles.map((room, index) => {
     shortName: houseContents[index + 1]?.short || houseContents[index + 1]?.title || room.room,
     room,
     facade,
-    side: index % 2 === 0 ? -1 : 1,
-    row: Math.floor(index / 2),
+    street,
+    side: slot % 2 === 0 ? -1 : 1,
+    row: Math.floor(slot / 2),
     content: houseContents[index + 1] || { title: '', blocks: [] },
   }
 })
